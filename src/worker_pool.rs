@@ -430,4 +430,47 @@ mod tests {
         assert!(outcome.is_err());
         assert_eq!(counter.load(Relaxed), 0);
     }
+
+    /// A writer halted at 30 L0 runs gets going again, even if no compaction is queued.
+    ///
+    /// https://github.com/fjall-rs/fjall/pull/326
+    #[test]
+    fn write_halt_clears_with_idle_workers() -> crate::Result<()> {
+        use std::{sync::mpsc, time::Duration};
+
+        let folder = tempfile::tempdir()?;
+
+        let db = Database::builder(&folder).worker_threads(4).open()?;
+        let ks = db.keyspace("default", KeyspaceCreateOptions::default)?;
+
+        for i in 0..30u32 {
+            // NOTE: Keys at both ends, so every table overlaps and each flush is its own run
+            ks.insert("a", i.to_be_bytes(), crate::DurabilityLevel::Buffer)?;
+            ks.insert("z", i.to_be_bytes(), crate::DurabilityLevel::Buffer)?;
+
+            // NOTE: Adds a run, but queues no compaction
+            ks.flush(true)?;
+        }
+        assert_eq!(30, ks.tree.l0_run_count());
+        assert!(db.worker_pool.rx.is_empty());
+
+        let (tx, rx) = mpsc::channel();
+
+        std::thread::spawn({
+            let ks = ks.clone();
+            move || {
+                tx.send(ks.insert("final", "value", crate::DurabilityLevel::Buffer))
+                    .ok();
+            }
+        });
+
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("write should not stay halted at 30 L0 runs with idle workers")?;
+
+        assert!(ks.tree.l0_run_count() < 30);
+        assert_eq!(Some(29u32.to_be_bytes().into()), ks.get("a")?);
+        assert_eq!(Some("value".as_bytes().into()), ks.get("final")?);
+
+        Ok(())
+    }
 }
