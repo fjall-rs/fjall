@@ -955,8 +955,31 @@ impl Keyspace {
         Ok(true)
     }
 
+    /// Blocks the caller until compaction has brought L0 below 30 runs.
     fn check_write_halt(&self) {
+        /// How often a halted writer asks for another compaction
+        const COMPACTION_REQUEST_INTERVAL: Duration = Duration::from_millis(250);
+
+        let mut last_request: Option<std::time::Instant> = None;
+
         while self.tree.l0_run_count() >= 30 {
+            // NOTE: Compactions are otherwise only queued after a flush, but a halted writer
+            // does not fill the memtable, so nothing would ever be queued again if
+            // the last compactions did not reduce L0 (e.g. they picked another level,
+            // or did nothing because the next level was busy), see #326
+            if last_request.is_none_or(|t| t.elapsed() >= COMPACTION_REQUEST_INTERVAL) {
+                log::debug!(
+                    "Requesting compaction of {:?} because writes are halted",
+                    self.name,
+                );
+
+                self.worker_messager
+                    .try_send(WorkerMessage::Compact(self.clone()))
+                    .ok();
+
+                last_request = Some(std::time::Instant::now());
+            }
+
             std::thread::sleep(Duration::from_millis(10));
         }
     }
