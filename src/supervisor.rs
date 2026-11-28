@@ -100,7 +100,7 @@ impl Supervisor {
         ledger.wal.rotate(&keyspaces)?;
         ledger.wal.prune(&keyspaces)?;
 
-        if ledger.wal.disk_usage()? >= self.db_config.max_journaling_size_in_bytes {
+        if ledger.wal.disk_usage()? >= self.db_config.max_wal_size_in_bytes {
             for keyspace in ledger
                 .wal
                 .get_keyspaces_blocking_oldest_fragment(&keyspaces)

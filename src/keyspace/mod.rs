@@ -37,7 +37,6 @@ pub fn apply_to_base_config(
     our_config: &CreateOptions,
 ) -> lsm_tree::Config {
     config
-        // .level_count(our_config.level_count)
         .data_block_size_policy(our_config.data_block_size_policy.clone())
         .data_block_compression_policy(our_config.data_block_compression_policy.clone())
         .index_block_compression_policy(our_config.index_block_compression_policy.clone())
@@ -1036,11 +1035,6 @@ impl Keyspace {
         if size > self.config.max_memtable_size {
             self.request_rotation();
         }
-    }
-
-    fn maintenance(&self, memtable_size: u64) {
-        self.check_memtable_rotate(memtable_size);
-        self.local_backpressure();
     }
 
     #[doc(hidden)]

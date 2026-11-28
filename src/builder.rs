@@ -57,7 +57,7 @@ impl<O: Openable> Builder<O> {
         self
     }
 
-    /// Sets the maximum number of journal bytes processed by one write-pipeline leader term.
+    /// Sets the maximum number of WAL bytes processed by one write-pipeline leader term.
     ///
     /// Default = 1 MB
     ///
@@ -166,7 +166,7 @@ impl<O: Openable> Builder<O> {
     #[doc(hidden)]
     #[must_use]
     pub fn max_wal_size_unchecked(mut self, bytes: u64) -> Self {
-        self.inner.max_journaling_size_in_bytes = bytes;
+        self.inner.max_wal_size_in_bytes = bytes;
         self
     }
 

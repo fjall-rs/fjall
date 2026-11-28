@@ -47,15 +47,13 @@ impl Openable for OptimisticTxDatabase {
         Self: Sized,
     {
         let inner = Database::create_or_recover(config)?;
-        // inner.start_background_threads()?;
 
-        Ok(Self {
-            oracle: Arc::new(Oracle {
-                committed_txns: Mutex::default(),
-                snapshot_tracker: inner.supervisor.snapshot_tracker.clone(),
-            }),
-            inner,
-        })
+        let oracle = Arc::new(Oracle {
+            committed_txns: Mutex::default(),
+            snapshot_tracker: inner.supervisor.snapshot_tracker.clone(),
+        });
+
+        Ok(Self { inner, oracle })
     }
 }
 

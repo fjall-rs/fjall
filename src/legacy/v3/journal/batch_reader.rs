@@ -48,11 +48,8 @@ impl JournalBatchReader {
         }
     }
 
-    // TODO: reallocate space
     fn truncate_to(&self, last_valid_pos: u64) -> crate::Result<()> {
         log::trace!("Truncating journal to {last_valid_pos}");
-
-        // TODO: on windows, reading file probably needs to be closed first...?
 
         let file = OpenOptions::new().write(true).open(&self.reader.path)?;
         file.set_len(last_valid_pos)?;

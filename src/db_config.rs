@@ -27,8 +27,8 @@ pub struct Config {
     /// Descriptor table that will be shared between keyspaces
     pub(crate) descriptor_table: Option<Arc<DescriptorTable>>,
 
-    /// Max size of all journals in bytes
-    pub(crate) max_journaling_size_in_bytes: u64, // TODO: should be configurable during runtime: AtomicU64
+    /// Maximum size of the WAL in bytes
+    pub(crate) max_wal_size_in_bytes: u64, // TODO: should be configurable during runtime: AtomicU64
 
     /// Max size of all active memtables
     ///
@@ -77,8 +77,6 @@ pub struct Config {
     /// Default = 4 KiB
     pub(crate) wal_compression_threshold: u32,
 
-    // pub(crate) journal_recovery_mode: RecoveryMode,
-    //
     /// Asked in the order they were added, see [`Config::compaction_filter_factory`]
     pub(crate) compaction_filter_assigners: Vec<CompactionFilterAssigner>,
 }
@@ -119,7 +117,7 @@ impl Config {
             clean_path_on_drop: false,
             descriptor_table: Some(Arc::new(DescriptorTable::new(get_open_file_limit()))),
             max_write_buffer_size_in_bytes: None,
-            max_journaling_size_in_bytes: /* 512 MiB */ 512 * 1_024 * 1_024,
+            max_wal_size_in_bytes: /* 512 MiB */ 512 * 1_024 * 1_024,
             worker_threads,
             write_pipeline_leader_capacity: 1_000_000,
             disable_write_stalls: false,
