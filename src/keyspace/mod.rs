@@ -343,6 +343,9 @@ impl Keyspace {
         config: CreateOptions,
         version_set_provider: Arc<lsm_tree::IoSuperVersionSetProvider>,
     ) -> Self {
+        #[cfg(feature = "__internal_whitebox")]
+        crate::drop::increment_drop_counter();
+
         Self(Arc::new(KeyspaceInner {
             id: keyspace_id,
             name,
@@ -378,6 +381,9 @@ impl Keyspace {
 
         let base_config = apply_to_base_config(base_config, &config);
         let tree = base_config.open()?;
+
+        #[cfg(feature = "__internal_whitebox")]
+        crate::drop::increment_drop_counter();
 
         Ok(Self(Arc::new(KeyspaceInner {
             supervisor: db.supervisor.clone(),

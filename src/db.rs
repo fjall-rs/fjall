@@ -451,9 +451,6 @@ impl Database {
 
             keyspaces.insert(name, handle.clone());
 
-            #[cfg(feature = "__internal_whitebox")]
-            crate::drop::increment_drop_counter();
-
             handle
         })
     }
