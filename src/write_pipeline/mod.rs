@@ -67,6 +67,15 @@ impl WritePipeline {
         // Process records
         for _ in 0.. {
             let Some(write_record) = self.queue.try_pop() else {
+                // NOTE: Wait for publishing
+                //
+                // We may have a predecessor which may not be published just yet,
+                // so we need to spin
+                if record.is_pending() {
+                    std::hint::spin_loop();
+                    continue;
+                }
+
                 break;
             };
 
@@ -77,10 +86,7 @@ impl WritePipeline {
             }
         }
 
-        let result = term.finish(record);
-        self.abdicate();
-
-        result
+        term.finish(record)
     }
 
     /// Frees the leader lease.
@@ -137,10 +143,15 @@ impl WritePipeline {
     ) -> crate::Result<Result<(), Conflict>> {
         'start: loop {
             if is_leader {
-                return self.act_as_leader(record).inspect_err(|_| {
-                    self.state.poison_flag.poison();
-                    self.abdicate();
-                });
+                return self
+                    .act_as_leader(record)
+                    .inspect(|_| {
+                        self.abdicate();
+                    })
+                    .inspect_err(|_| {
+                        self.state.poison_flag.poison();
+                        self.abdicate();
+                    });
             }
 
             // Spin on record state until it is processed
