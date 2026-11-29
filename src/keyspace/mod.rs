@@ -489,7 +489,7 @@ impl Keyspace {
     /// ```
     pub fn range<K: AsRef<[u8]>, R: RangeBounds<K>>(&self, range: R) -> Iter {
         let nonce = self.supervisor.snapshot_tracker.open();
-        let iter = self.tree.range(range, SeqNo::MAX, None);
+        let iter = self.tree.range(range, nonce.instant, None);
         crate::iter::Iter::new(nonce, iter)
     }
 
@@ -516,7 +516,7 @@ impl Keyspace {
     /// ```
     pub fn prefix<K: AsRef<[u8]>>(&self, prefix: K) -> Iter {
         let nonce = self.supervisor.snapshot_tracker.open();
-        let iter = self.tree.prefix(prefix, SeqNo::MAX, None);
+        let iter = self.tree.prefix(prefix, nonce.instant, None);
         crate::iter::Iter::new(nonce, iter)
     }
 
