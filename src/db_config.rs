@@ -123,7 +123,6 @@ impl Config {
             disable_write_stalls: false,
             manifest_rotation_threshold: /* 4 MiB */ 4 * 1_024 * 1_024,
             wal_rotation_threshold: /* 64 MiB */ 64 * 1_024 * 1_024,
-            // journal_recovery_mode: RecoveryMode::default(),
 
             #[cfg(not(feature = "lz4"))]
             wal_compression_type: CompressionType::None,

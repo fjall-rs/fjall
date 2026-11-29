@@ -64,7 +64,7 @@
 //!   // ...
 //! }
 //!
-//! // Sync the journal to disk to make sure data is definitely durable
+//! // Sync the write-ahead log to disk to make sure data is definitely durable
 //! // When the database is dropped, it will try to persist with `DurabilityLevel::SyncAll` as well
 //! db.persist(DurabilityLevel::SyncAll)?;
 //! #
@@ -183,10 +183,10 @@ pub use tx::optimistic::{
 pub use tx::optimistic::{CommittedTxnTracker, ConflictManager};
 
 #[doc(hidden)]
-pub use lsm_tree::{AbstractTree, AnyTree, Error as LsmError, TreeType};
+pub use crate::legacy::v3::journal::JournalRecoveryError;
 
 #[doc(hidden)]
-pub use legacy::v3::journal::JournalRecoveryError;
+pub use lsm_tree::{AbstractTree, AnyTree, Error as LsmError, TreeType};
 
 pub use lsm_tree::{
     CompressionType, KvPair, KvSeparationOptions, SeqNo, Slice, UserKey, UserValue,

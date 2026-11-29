@@ -70,8 +70,6 @@ pub struct CreateOptions {
     #[doc(hidden)]
     pub index_block_compression_policy: CompressionPolicy,
 
-    pub(crate) manual_journal_persist: bool,
-
     #[doc(hidden)]
     pub compaction_strategy: Arc<dyn lsm_tree::compaction::CompactionStrategy + Send + Sync>,
 
@@ -84,8 +82,6 @@ pub struct CreateOptions {
 impl Default for CreateOptions {
     fn default() -> Self {
         Self {
-            manual_journal_persist: false,
-
             max_memtable_size: /* 64 MiB */ 64 * 1_024 * 1_024,
 
             data_block_hash_ratio_policy: HashRatioPolicy::all(0.0),
@@ -333,11 +329,6 @@ impl CreateOptions {
             }
         };
 
-        let manual_journal_persist = config_provider
-            .get_kv_for_config("manual_journal_persist")?
-            .expect("should exist")
-            == [1];
-
         let max_memtable_size = config_provider
             .get_kv_for_config("max_memtable_size")?
             .expect("should exist");
@@ -364,8 +355,6 @@ impl CreateOptions {
             filter_policy,
 
             level_count: 7, // Levels are currently hard coded to 7
-
-            manual_journal_persist,
 
             max_memtable_size,
 
@@ -432,10 +421,6 @@ impl CreateOptions {
                 self.index_block_restart_interval_policy.encode(),
             ),
             encode("level_count", [self.level_count]),
-            encode(
-                "manual_journal_persist",
-                [u8::from(self.manual_journal_persist)],
-            ),
             encode("max_memtable_size", self.max_memtable_size.to_le_bytes()),
             encode("version", [3u8]),
         ];
@@ -605,17 +590,6 @@ impl CreateOptions {
         compaction_strategy: Arc<dyn lsm_tree::compaction::CompactionStrategy + Send + Sync>,
     ) -> Self {
         self.compaction_strategy = compaction_strategy;
-        self
-    }
-
-    /// If `false`, writes will flush data to the operating system.
-    ///
-    /// Default = false
-    ///
-    /// Set to `true` to handle persistence manually, e.g. manually using `DurabilityLevel::SyncData`.
-    #[must_use]
-    pub fn manual_journal_persist(mut self, flag: bool) -> Self {
-        self.manual_journal_persist = flag;
         self
     }
 

@@ -214,11 +214,11 @@ impl Database {
         }
     }
 
-    /// Flushes the active journal. The durability depends on the [`DurabilityLevel`]
-    /// used.
+    /// Flushes the write-ahead log.
+    /// The durability depends on the [`DurabilityLevel`] used.
     ///
-    /// Persisting only affects durability, NOT consistency! Even without flushing
-    /// data is crash-safe.
+    /// Persisting only affects durability, NOT consistency!
+    /// Even without flushing the database is crash-safe.
     ///
     /// # Examples
     ///

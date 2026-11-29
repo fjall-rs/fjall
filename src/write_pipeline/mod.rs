@@ -68,7 +68,7 @@ impl WritePipeline {
             .lock()
             .map_err(|_| crate::Error::Poisoned)?;
 
-        // IMPORTANT: Check the poisoned flag after getting journal mutex, otherwise TOCTOU
+        // IMPORTANT: Check the poisoned flag after getting ledger, otherwise TOCTOU
         if self.state.poison_flag.is_poisoned() {
             return Err(crate::Error::Poisoned);
         }
@@ -127,7 +127,7 @@ impl WritePipeline {
                 }
             }
             .inspect_err(|e| {
-                log::error!("journal write failed, which is a FATAL, and possibly hardware-related, failure: {e:?}");
+                log::error!("WAL write failed, which is a FATAL, and possibly hardware-related, failure: {e:?}");
             })?;
 
             let mut batch_size = 0;

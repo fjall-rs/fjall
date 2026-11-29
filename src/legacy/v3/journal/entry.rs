@@ -233,7 +233,9 @@ impl Entry {
                 reader.read_exact(&mut magic)?;
 
                 if magic != MAGIC_BYTES {
-                    return Err(crate::Error::InvalidTrailer);
+                    return Err(crate::Error::LegacyJournalRecovery(
+                        super::JournalRecoveryError::InvalidTrailer,
+                    ));
                 }
 
                 Ok(Self::End(checksum))

@@ -107,7 +107,7 @@ fn main() -> fjall::Result<()> {
         // ...
     }
 
-    // Sync the journal to disk to make sure data is definitely durable
+    // Sync the write-ahead log to disk to make sure data is definitely durable
     // When the database is dropped, it will try to persist with `DurabilityLevel::SyncAll` automatically
     db.persist(DurabilityLevel::SyncAll)
 }
@@ -124,7 +124,7 @@ your application needs.
 After writing data (`insert`, `remove` or committing a write batch/transaction), you can choose to call [`Database::persist`](https://docs.rs/fjall/latest/fjall/struct.Database.html#method.persist) which takes a [`DurabilityLevel`](https://docs.rs/fjall/latest/fjall/enum.DurabilityLevel.html) parameter.
 By default, any operation will flush to OS buffers, but **not** to disk.
 This matches RocksDB's default durability.
-Also, when dropped, the database will try to persist the journal *to disk* synchronously.
+Also, when dropped, the database will try to persist the write-ahead log *to disk* synchronously.
 
 ## Multithreading, Async and Multiprocess
 

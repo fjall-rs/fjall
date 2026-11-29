@@ -78,11 +78,11 @@ impl SingleWriterTxDatabase {
         self.inner.snapshot()
     }
 
-    /// Flushes the active journal. The durability depends on the [`DurabilityLevel`]
-    /// used.
+    /// Flushes the active write-ahead log.
+    /// The durability depends on the [`DurabilityLevel`] used.
     ///
-    /// Persisting only affects durability, NOT consistency! Even without flushing
-    /// data is crash-safe.
+    /// Persisting only affects durability, NOT consistency!
+    /// Even without flushing the database is crash-safe.
     ///
     /// # Examples
     ///
@@ -106,7 +106,7 @@ impl SingleWriterTxDatabase {
         self.inner.persist(mode)
     }
 
-    /// Synchronously flushes all keyspaces into LSM-tree tables and starts a new journal.
+    /// Synchronously flushes all keyspaces into LSM-tree tables and starts a new write-ahead log fragment.
     ///
     /// See [`Database::flush_all`] for details.
     ///

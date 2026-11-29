@@ -139,6 +139,8 @@ pub fn nuke_journal(path: &Path) -> crate::Result<()> {
 }
 
 pub fn find_journal_files(path: &Path) -> crate::Result<Vec<(JournalId, PathBuf)>> {
+    use crate::legacy::v3::journal::JournalRecoveryError;
+
     let mut max_journal_id: JournalId = 0;
     let mut journal_fragments = Vec::<(JournalId, PathBuf)>::new();
 
@@ -162,14 +164,14 @@ pub fn find_journal_files(path: &Path) -> crate::Result<Vec<(JournalId, PathBuf)
 
         let Some(basename) = filename.strip_suffix(".jnl") else {
             log::error!("Invalid journal file name: {filename}");
-            return Err(crate::Error::JournalRecovery(
-                crate::JournalRecoveryError::InvalidFileName,
+            return Err(crate::Error::LegacyJournalRecovery(
+                JournalRecoveryError::InvalidFileName,
             ));
         };
 
         let journal_id = basename.parse::<JournalId>().map_err(|_| {
             log::error!("Invalid journal file name: {filename}");
-            crate::Error::JournalRecovery(crate::JournalRecoveryError::InvalidFileName)
+            crate::Error::LegacyJournalRecovery(JournalRecoveryError::InvalidFileName)
         })?;
 
         max_journal_id = max_journal_id.max(journal_id);

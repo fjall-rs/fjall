@@ -16,6 +16,9 @@ pub enum RecoveryError {
 
     /// An unparseable journal file name was encountered
     InvalidFileName,
+
+    /// Invalid trailer detected
+    InvalidTrailer,
 }
 
 impl std::fmt::Display for RecoveryError {

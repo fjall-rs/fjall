@@ -17,17 +17,14 @@ pub enum Error {
     /// I/O error
     Io(std::io::Error),
 
-    /// Error during journal recovery
-    JournalRecovery(JournalRecoveryError),
+    /// Error during V3 journal recovery
+    LegacyJournalRecovery(JournalRecoveryError),
 
     /// Invalid or unparsable data format version
     InvalidVersion(Option<FormatVersion>),
 
     /// Decompression failed
     Decompress(CompressionType),
-
-    /// Invalid journal trailer detected
-    InvalidTrailer,
 
     /// Invalid tag detected during decoding
     InvalidTag((&'static str, u8)),
@@ -80,7 +77,7 @@ impl std::error::Error for Error {
         match self {
             Self::Storage(inner) => Some(inner),
             Self::Io(inner) => Some(inner),
-            Self::JournalRecovery(inner) => Some(inner),
+            Self::LegacyJournalRecovery(inner) => Some(inner),
             _ => None,
         }
     }
