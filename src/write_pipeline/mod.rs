@@ -3,22 +3,22 @@
 // (found in the LICENSE-* files in the repository)
 
 mod fifo;
+mod leader;
 mod record;
 
 use crate::{
-    poison::PoisonSignal, snapshot_tracker::SnapshotTracker,
-    write_buffer_manager::WriteBufferManager, write_pipeline::record::WRITE_RECORD_STATE_PENDING,
-    Conflict, DurabilityLevel,
+    poison::PoisonSignal,
+    snapshot_tracker::SnapshotTracker,
+    write_buffer_manager::WriteBufferManager,
+    write_pipeline::{leader::LeaderTerm, record::WRITE_RECORD_STATE_PENDING},
+    Conflict,
 };
 use fifo::Queue;
-use lsm_tree::{AbstractTree, SequenceNumberCounter, ValueType};
+use lsm_tree::SequenceNumberCounter;
 use record::{WRITE_RECORD_STATE_CONFLICTED, WRITE_RECORD_STATE_PUBLISHED};
-use std::{
-    collections::HashSet,
-    sync::{
-        atomic::{AtomicBool, Ordering::Acquire},
-        Arc, Mutex,
-    },
+use std::sync::{
+    atomic::{AtomicBool, Ordering::Acquire},
+    Arc, Mutex,
 };
 
 pub use record::{OptimisticConflictCheck, Payload as WriteRecordPayload, WriteRecord};
@@ -62,24 +62,7 @@ impl WritePipeline {
     }
 
     fn act_as_leader(&self, record: &WriteRecord) -> crate::Result<Result<(), Conflict>> {
-        let mut ledger = self
-            .state
-            .ledger
-            .lock()
-            .map_err(|_| crate::Error::Poisoned)?;
-
-        // IMPORTANT: Check the poisoned flag after getting ledger, otherwise TOCTOU
-        if self.state.poison_flag.is_poisoned() {
-            return Err(crate::Error::Poisoned);
-        }
-
-        let mut highest_seqno_published = None;
-        let mut collected_persist: Option<DurabilityLevel> = None;
-        let mut bytes_written = 0;
-
-        // TODO: maybe we can use a stack alloc hashset/vec here, such as smallset
-        #[expect(clippy::mutable_key_type)]
-        let mut keyspaces_with_possible_stall = HashSet::new();
+        let mut term = LeaderTerm::new(&self.state)?.with_capacity(self.leader_capacity);
 
         // Process records
         for _ in 0.. {
@@ -87,152 +70,17 @@ impl WritePipeline {
                 break;
             };
 
-            if let Some(occ) = &write_record.occ {
-                if occ.oracle.has_conflict(
-                    occ.instant,
-                    occ.conflict_manager
-                        .lock()
-                        .expect("conflict manager should not be poisoned")
-                        .as_ref()
-                        .expect("conflict manager should exist"),
-                )? {
-                    // Mark as conflicted
-                    write_record.set_conflicted();
-                    continue;
-                }
-            }
+            term.process(&write_record)?;
 
-            let batch_seqno = self.state.seqno.next();
-
-            #[expect(
-                clippy::expect_used,
-                reason = "write record can only be initialized with payload, and only the leader consumes write records (exactly once)"
-            )]
-            let payload = write_record
-                .payload
-                .take()
-                .expect("should get write record payload");
-
-            #[cfg(test)]
-            if write_record.error_flag {
-                return Err(crate::Error::Io(std::io::Error::other("injected failure")));
-            }
-
-            bytes_written += match &payload {
-                WriteRecordPayload::Single(item) => {
-                    ledger.wal.write(item.keyspace.id(), &item.key, &item.value, batch_seqno, item.value_type)
-                },
-                WriteRecordPayload::Multiple(batch) => {
-                    ledger.wal.write_batch(batch_seqno, batch)
-                }
-            }
-            .inspect_err(|e| {
-                log::error!("WAL write failed, which is a FATAL, and possibly hardware-related, failure: {e:?}");
-            })?;
-
-            let mut batch_size = 0;
-
-            match payload {
-                WriteRecordPayload::Single(item) => {
-                    // TODO: need a better, generic write op in lsm-tree?
-                    let (item_size, _) = match item.value_type {
-                        ValueType::Value => {
-                            item.keyspace.tree.insert(item.key, item.value, batch_seqno)
-                        }
-                        ValueType::Tombstone => item.keyspace.tree.remove(item.key, batch_seqno),
-                        ValueType::WeakTombstone => {
-                            item.keyspace.tree.remove_weak(item.key, batch_seqno)
-                        }
-                        ValueType::Indirection => unreachable!(),
-                    };
-
-                    batch_size += item_size;
-
-                    keyspaces_with_possible_stall.insert(item.keyspace.clone());
-                }
-                WriteRecordPayload::Multiple(items) => {
-                    for item in items {
-                        // TODO: need a better, generic write op
-                        let (item_size, _) = match item.value_type {
-                            ValueType::Value => {
-                                item.keyspace.tree.insert(item.key, item.value, batch_seqno)
-                            }
-                            ValueType::Tombstone => {
-                                item.keyspace.tree.remove(item.key, batch_seqno)
-                            }
-                            ValueType::WeakTombstone => {
-                                item.keyspace.tree.remove_weak(item.key, batch_seqno)
-                            }
-                            ValueType::Indirection => unreachable!(),
-                        };
-
-                        batch_size += item_size;
-
-                        // IMPORTANT: Clone the handle, because we don't want to keep the keyspaces lock open
-                        keyspaces_with_possible_stall.insert(item.keyspace.clone());
-                    }
-                }
-            }
-
-            write_record
-                .assigned_seqno
-                .store(batch_seqno, std::sync::atomic::Ordering::Release);
-
-            write_record.set_published();
-
-            highest_seqno_published = Some(batch_seqno);
-
-            if let Some(occ) = &write_record.occ {
-                occ.oracle.finalize(
-                    batch_seqno + 1,
-                    occ.conflict_manager
-                        .lock()
-                        .expect("conflict manager should not be poisoned")
-                        .take()
-                        .expect("conflict manager should exist"),
-                )?;
-            }
-
-            collected_persist = match (collected_persist, write_record.persist_mode) {
-                (Some(prev), curr) => Some(prev.max(curr)),
-                (None, curr) => Some(curr),
-                _ => collected_persist,
-            };
-
-            self.state.write_buffer_size.allocate(batch_size);
-
-            // Limit the bytes written per leader term to
-            // avoid tail latencies growing too large for any
-            // given writer
-            //
-            // Also, we cannot exit the loop until our record is processed.
-            if bytes_written >= self.leader_capacity && !record.is_pending() {
+            if term.should_stop(record) {
                 break;
             }
         }
 
-        ledger.wal.persist(collected_persist)?;
-
-        if let Some(seqno) = highest_seqno_published {
-            self.state.snapshot_tracker.publish(seqno);
-        }
-
-        drop(ledger);
-
-        // Check each affected keyspace for write stall/halt
-        for keyspace in &keyspaces_with_possible_stall {
-            let memtable_size = keyspace.tree.active_memtable().size();
-            keyspace.check_memtable_rotate(memtable_size);
-            keyspace.local_backpressure();
-        }
-
+        let result = term.finish(record);
         self.abdicate();
 
-        if record.state() == WRITE_RECORD_STATE_CONFLICTED {
-            return Ok(Err(Conflict));
-        }
-
-        Ok(Ok(()))
+        result
     }
 
     /// Frees the leader lease.
@@ -277,19 +125,19 @@ impl WritePipeline {
     }
 
     #[cfg(test)]
-    fn become_follower(&self, record: Arc<WriteRecord>) -> crate::Result<Result<(), Conflict>> {
+    fn become_follower(&self, record: &WriteRecord) -> crate::Result<Result<(), Conflict>> {
         self.commit_inner(record, false)
     }
 
     #[expect(clippy::collapsible_if)]
     fn commit_inner(
         &self,
-        record: Arc<WriteRecord>,
+        record: &WriteRecord,
         mut is_leader: bool,
     ) -> crate::Result<Result<(), Conflict>> {
         'start: loop {
             if is_leader {
-                return self.act_as_leader(&record).inspect_err(|_| {
+                return self.act_as_leader(record).inspect_err(|_| {
                     self.state.poison_flag.poison();
                     self.abdicate();
                 });
@@ -358,15 +206,20 @@ impl WritePipeline {
     ///
     /// When returning, the write record is guaranteed to be persisted matching
     /// the record's durability parameter (or stronger).
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "write record is never needed afterwards"
+    )]
     pub fn commit(&self, record: Arc<WriteRecord>) -> crate::Result<Result<(), Conflict>> {
         self.push_write_record(&record)?;
-        self.commit_inner(record, self.try_acquire_leader_lease())
+        self.commit_inner(&record, self.try_acquire_leader_lease())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lsm_tree::ValueType;
     use test_log::test;
 
     #[test]
@@ -631,9 +484,9 @@ mod tests {
         write_pipeline.push_write_record(&follower_record)?;
 
         std::thread::scope(|scope| {
-            let follower = scope.spawn(move || write_pipeline.become_follower(follower_record));
+            let follower = scope.spawn(move || write_pipeline.become_follower(&follower_record));
 
-            let leader_result = write_pipeline.commit_inner(leader_record, true);
+            let leader_result = write_pipeline.commit_inner(&leader_record, true);
             assert!(matches!(leader_result, Err(crate::Error::Io(_))));
 
             let Ok(follower_result) = follower.join() else {

@@ -93,6 +93,7 @@ impl<T> Queue<T> {
         }
     }
 
+    #[expect(clippy::inline_always)]
     #[inline(always)]
     fn get_index(&self, ticket: usize) -> usize {
         ticket & self.mask
