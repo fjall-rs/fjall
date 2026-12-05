@@ -163,7 +163,7 @@ fn whitebox_db_drop_2() -> crate::Result<()> {
 
 /// Creating a database crashed right before the version marker was written
 #[test]
-fn bughunt_create_db_again_after_crash() -> crate::Result<()> {
+fn db_create_again_after_crash() -> crate::Result<()> {
     let dir = tempfile::tempdir()?;
 
     {
