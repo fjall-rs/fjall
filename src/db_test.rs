@@ -160,3 +160,21 @@ fn whitebox_db_drop_2() -> crate::Result<()> {
 
     Ok(())
 }
+
+/// Creating a database crashed right before the version marker was written
+#[test]
+fn bughunt_create_db_again_after_crash() -> crate::Result<()> {
+    let dir = tempfile::tempdir()?;
+
+    {
+        let _db = Database::builder(&dir).worker_threads_unchecked(0).open()?;
+    }
+
+    // NOTE: The version marker is written last
+    std::fs::remove_file(dir.path().join("version"))?;
+
+    let result = Database::builder(&dir).worker_threads_unchecked(0).open();
+    assert!(result.is_ok(), "opening again failed: {:?}", result.err());
+
+    Ok(())
+}

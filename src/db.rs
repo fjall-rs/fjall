@@ -7,8 +7,8 @@ use crate::{
     builder::Openable,
     db_config::Config,
     file::{
-        fsync_directory, remove_dir_all_if_exists, rewrite_atomic, BLOBS_FOLDER, LOCK_FILE,
-        TABLES_FOLDER, VERSION_MARKER,
+        fsync_directory, remove_dir_all_if_exists, remove_file_if_exists, rewrite_atomic,
+        BLOBS_FOLDER, LOCK_FILE, TABLES_FOLDER, VERSION_MARKER,
     },
     file_resolver::KeyspaceFileResolver,
     keyspace::{apply_to_base_config, name::is_valid_keyspace_name, KeyspaceKey},
@@ -952,6 +952,38 @@ impl Database {
 
         std::fs::create_dir_all(&tables_folder_path)?;
         std::fs::create_dir_all(&blobs_folder_path)?;
+
+        // NOTE: The version marker is written last, so if we get here and there are files
+        // from a previous attempt, that attempt crashed before it completed (and before
+        // the database was handed to the caller), so its files can be removed
+        //
+        // IMPORTANT: An unfinished creation cannot have written any table or blob file,
+        // so if there are any, this is not a leftover of a creation, and we must not touch it
+        for folder in [&tables_folder_path, &blobs_folder_path] {
+            if std::fs::read_dir(folder)?.next().is_some() {
+                log::error!(
+                    "Found no version marker in {}, but {} is not empty - refusing to create a new database",
+                    config.path.display(),
+                    folder.display(),
+                );
+                return Err(crate::Error::Unrecoverable);
+            }
+        }
+
+        {
+            let mut removed_any = false;
+
+            for name in ["0.hwal", "v0", crate::manifest::CURRENT_VERSION_MARKER] {
+                if remove_file_if_exists(&config.path.join(name))? {
+                    log::warn!("Removed {name:?} of a previous, unfinished database creation");
+                    removed_any = true;
+                }
+            }
+
+            if removed_any {
+                fsync_directory(&config.path)?;
+            }
+        }
 
         let db = Self::prepare_database(config, lock_file, false)?;
 
