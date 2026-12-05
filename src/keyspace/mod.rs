@@ -620,7 +620,8 @@ impl Keyspace {
     ///
     /// Will return `Err` if an IO error occurs.
     pub fn is_empty(&self) -> crate::Result<bool> {
-        self.tree.is_empty(SeqNo::MAX, None).map_err(Into::into)
+        let nonce = self.supervisor.snapshot_tracker.open();
+        self.tree.is_empty(nonce.instant, None).map_err(Into::into)
     }
 
     /// Returns `true` if the keyspace contains the specified key.
@@ -645,7 +646,8 @@ impl Keyspace {
     ///
     /// Will return `Err` if an IO error occurs.
     pub fn contains_key<K: AsRef<[u8]>>(&self, key: K) -> crate::Result<bool> {
-        self.tree.contains_key(key, SeqNo::MAX).map_err(Into::into)
+        let nonce = self.supervisor.snapshot_tracker.open();
+        self.tree.contains_key(key, nonce.instant).map_err(Into::into)
     }
 
     /// Retrieves an item from the keyspace.
@@ -670,7 +672,8 @@ impl Keyspace {
     ///
     /// Will return `Err` if an IO error occurs.
     pub fn get<K: AsRef<[u8]>>(&self, key: K) -> crate::Result<Option<lsm_tree::UserValue>> {
-        Ok(self.tree.get(key, SeqNo::MAX)?)
+        let nonce = self.supervisor.snapshot_tracker.open();
+        Ok(self.tree.get(key, nonce.instant)?)
     }
 
     /// Retrieves the size of an item from the keyspace.
@@ -695,7 +698,8 @@ impl Keyspace {
     ///
     /// Will return `Err` if an IO error occurs.
     pub fn size_of<K: AsRef<[u8]>>(&self, key: K) -> crate::Result<Option<u32>> {
-        Ok(self.tree.size_of(key, SeqNo::MAX)?)
+        let nonce = self.supervisor.snapshot_tracker.open();
+        Ok(self.tree.size_of(key, nonce.instant)?)
     }
 
     /// Returns the first key-value pair in the keyspace.
@@ -719,7 +723,8 @@ impl Keyspace {
     /// # Ok::<(), fjall::Error>(())
     /// ```
     pub fn first_key_value(&self) -> Option<Guard> {
-        self.tree.first_key_value(SeqNo::MAX, None).map(Guard)
+        let nonce = self.supervisor.snapshot_tracker.open();
+        self.tree.first_key_value(nonce.instant, None).map(Guard)
     }
 
     /// Returns the last key-value pair in the keyspace.
@@ -743,7 +748,8 @@ impl Keyspace {
     /// # Ok::<(), fjall::Error>(())
     /// ```
     pub fn last_key_value(&self) -> Option<Guard> {
-        self.tree.last_key_value(SeqNo::MAX, None).map(Guard)
+        let nonce = self.supervisor.snapshot_tracker.open();
+        self.tree.last_key_value(nonce.instant, None).map(Guard)
     }
 
     /// Returns `true` if the underlying LSM-tree is key-value-separated.
