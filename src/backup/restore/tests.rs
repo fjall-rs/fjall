@@ -310,3 +310,73 @@ fn restore_backup_keeps_seqno_without_write() -> crate::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn backup_empty_ingestion_then_reopen_then_flush() -> crate::Result<()> {
+    let db_folder = tempfile::tempdir()?;
+
+    {
+        let db = Database::builder(db_folder.path())
+            .worker_threads_unchecked(0)
+            .open()?;
+
+        let ks = db.keyspace("ks", KeyspaceCreateOptions::default)?;
+        ks.insert("a", "1", Buffer)?;
+
+        // NOTE: Nothing to ingest
+        ks.start_ingestion()?.finish()?;
+
+        db.persist(crate::DurabilityLevel::SyncAll)?;
+    }
+
+    let db = Database::builder(db_folder.path())
+        .worker_threads_unchecked(0)
+        .open()?;
+
+    let ks = db.keyspace("ks", KeyspaceCreateOptions::default)?;
+    assert_eq!(Some(b"1".as_slice()), ks.get("a")?.as_deref());
+
+    ks.insert("b", "2", Buffer)?;
+    ks.flush(true)?;
+
+    assert_eq!(Some(b"1".as_slice()), ks.get("a")?.as_deref());
+    assert_eq!(Some(b"2".as_slice()), ks.get("b")?.as_deref());
+
+    Ok(())
+}
+
+#[test]
+fn backup_aborted_ingestion_then_reopen_then_flush() -> crate::Result<()> {
+    let db_folder = tempfile::tempdir()?;
+
+    {
+        let db = Database::builder(db_folder.path())
+            .worker_threads_unchecked(0)
+            .open()?;
+
+        let ks = db.keyspace("ks", KeyspaceCreateOptions::default)?;
+        ks.insert("a", "1", Buffer)?;
+
+        let mut ingestion = ks.start_ingestion()?;
+        ingestion.write("x", "aborted")?;
+        drop(ingestion);
+
+        assert_eq!(None, ks.get("x")?);
+        db.persist(crate::DurabilityLevel::SyncAll)?;
+    }
+
+    let db = Database::builder(db_folder.path())
+        .worker_threads_unchecked(0)
+        .open()?;
+
+    let ks = db.keyspace("ks", KeyspaceCreateOptions::default)?;
+    assert_eq!(None, ks.get("x")?);
+
+    ks.insert("b", "2", Buffer)?;
+    ks.flush(true)?;
+
+    assert_eq!(Some(b"1".as_slice()), ks.get("a")?.as_deref());
+    assert_eq!(Some(b"2".as_slice()), ks.get("b")?.as_deref());
+
+    Ok(())
+}

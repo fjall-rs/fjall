@@ -160,8 +160,6 @@ fn blob_file_count(folder: &Path) -> std::io::Result<usize> {
     Ok(std::fs::read_dir(folder.join("blobs"))?.count())
 }
 
-/// A deleted keyspace's tables and blob files stay on disk while a handle to it is still in
-/// scope, and are removed from disk once the last handle goes out of scope
 #[test]
 fn keyspace_delete_removes_files_when_out_of_scope() -> fjall::Result<()> {
     let folder = tempfile::tempdir()?;
@@ -197,12 +195,14 @@ fn keyspace_delete_removes_files_when_out_of_scope() -> fjall::Result<()> {
     assert_eq!(4, blob_files);
 
     let held = a.clone();
+    let snapshot = db.snapshot();
     db.delete_keyspace(a)?;
 
-    // NOTE: Still in scope, so nothing may be removed yet
+    // NOTE: The snapshot was opened before the deletion, so nothing may be removed yet
     assert_eq!(tables, table_file_count(folder.path())?);
     assert_eq!(blob_files, blob_file_count(folder.path())?);
 
+    drop(snapshot);
     drop(held);
 
     // NOTE: Only keep's files are left

@@ -1,6 +1,4 @@
-use crate::{
-    AbstractTree, Database, DurabilityLevel::Buffer, KeyspaceCreateOptions, KvSeparationOptions,
-};
+use crate::{Database, DurabilityLevel::Buffer, KeyspaceCreateOptions};
 use test_log::test;
 
 #[test_log::test]

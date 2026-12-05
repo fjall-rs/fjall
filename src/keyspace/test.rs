@@ -135,3 +135,56 @@ fn batch_into_deleted_keyspace_rejected() -> crate::Result<()> {
 
     Ok(())
 }
+
+#[test_log::test]
+fn old_version_is_pruned_after_install_without_snapshots() -> crate::Result<()> {
+    use crate::DurabilityLevel::Buffer;
+    use lsm_tree::{AbstractTree, SuperVersionSetProvider};
+
+    fn table_file_count(path: &std::path::Path) -> std::io::Result<usize> {
+        Ok(std::fs::read_dir(path.join("tables"))?.count())
+    }
+
+    let folder = tempfile::tempdir()?;
+
+    let db = Database::builder(&folder)
+        .worker_threads_unchecked(0)
+        .open()?;
+
+    let items = db.keyspace("items", KeyspaceCreateOptions::default)?;
+
+    for round in 0..3u8 {
+        for i in 0..100u8 {
+            items.insert([i], [round; 100], Buffer)?;
+        }
+        items.flush(true)?;
+    }
+    assert_eq!(3, table_file_count(folder.path())?);
+
+    // No snapshot is open, and no reader is running
+    assert_eq!(0, db.supervisor.snapshot_tracker.open_snapshots());
+
+    items.major_compact()?;
+    assert_eq!(1, items.tree.table_count());
+
+    assert_eq!(
+        1,
+        items.version_set_provider.version_history_len(),
+        "no snapshot is open, so only the latest version is needed",
+    );
+    assert_eq!(
+        1,
+        table_file_count(folder.path())?,
+        "the compacted tables should be deleted",
+    );
+
+    items.clear()?;
+    assert_eq!(0, items.tree.table_count());
+    assert_eq!(
+        0,
+        table_file_count(folder.path())?,
+        "the cleared tables should be deleted",
+    );
+
+    Ok(())
+}
