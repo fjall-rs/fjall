@@ -73,7 +73,7 @@ impl Encoder {
 
         if uncompressed_val_len > 0 {
             let val = match self.compression {
-                #[cfg(feature = "lz4")]
+                #[cfg(feature = "lz4_flex_0")]
                 CompressionType::Lz4 if uncompressed_val_len >= self.compression_threshold => {
                     self.compression.encode_into(&mut self.buf)?;
                     let compressed = lz4_flex::compress(val);

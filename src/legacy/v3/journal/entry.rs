@@ -57,7 +57,7 @@ pub fn serialize_marker_item<W: Write>(
     let compressed_value = match compression {
         CompressionType::None => std::borrow::Cow::Borrowed(value),
 
-        #[cfg(feature = "lz4")]
+        #[cfg(feature = "lz4_flex_0")]
         CompressionType::Lz4 => {
             let compressed = lz4_flex::compress(value);
             std::borrow::Cow::Owned(compressed)
@@ -194,7 +194,7 @@ impl Entry {
                         UserValue::from_reader(reader, on_disk_value_len as usize)?
                     }
 
-                    #[cfg(feature = "lz4")]
+                    #[cfg(feature = "lz4_flex_0")]
                     CompressionType::Lz4 => {
                         let compressed_value =
                             UserValue::from_reader(reader, on_disk_value_len as usize)?;

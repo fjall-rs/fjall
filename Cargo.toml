@@ -17,8 +17,8 @@ name = "fjall"
 path = "src/lib.rs"
 
 [features]
-default = ["lz4"]
-lz4 = ["lsm-tree/lz4", "dep:lz4_flex"]
+default = ["lz4_flex_0"]
+lz4_flex_0 = ["lsm-tree/lz4_flex_0", "dep:lz4_flex"]
 bytes_1 = ["lsm-tree/bytes_1"]
 metrics = ["lsm-tree/metrics"]
 __internal_whitebox = []

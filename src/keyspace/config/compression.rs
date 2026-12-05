@@ -49,7 +49,7 @@ mod tests {
     use test_log::test;
 
     #[test]
-    #[cfg(feature = "lz4")]
+    #[cfg(feature = "lz4_flex_0")]
     fn roundtrip_compression_policy() -> crate::Result<()> {
         let policy =
             crate::config::CompressionPolicy::new([CompressionType::None, CompressionType::Lz4]);

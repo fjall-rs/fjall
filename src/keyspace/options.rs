@@ -106,10 +106,10 @@ impl Default for CreateOptions {
 
             level_count: lsm_tree::DEFAULT_LEVEL_COUNT,
 
-            #[cfg(feature = "lz4")]
+            #[cfg(feature = "lz4_flex_0")]
             data_block_compression_policy: CompressionPolicy::new([CompressionType::None, CompressionType::None, CompressionType::Lz4]),
 
-            #[cfg(not(feature = "lz4"))]
+            #[cfg(not(feature = "lz4_flex_0"))]
             data_block_compression_policy: CompressionPolicy::new(&[CompressionType::None]),
 
             index_block_compression_policy: CompressionPolicy::all(CompressionType::None),
@@ -673,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "lz4"))]
+    #[cfg(not(feature = "lz4_flex_0"))]
     fn keyspace_opts_compression_none() {
         let mut c = CreateOptions::default();
         assert_eq!(
@@ -701,7 +701,7 @@ mod tests {
 
     #[test]
     #[expect(clippy::unwrap_used)]
-    #[cfg(feature = "lz4")]
+    #[cfg(feature = "lz4_flex_0")]
     fn keyspace_opts_compression_default() {
         use CompressionType::{Lz4, None as Uncompressed};
 

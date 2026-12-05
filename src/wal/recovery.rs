@@ -67,7 +67,7 @@ fn decode_item<R: Read>(reader: &mut R, batch_seqno: SeqNo) -> crate::Result<Dec
         match compression {
             CompressionType::None => UserValue::from_reader(reader, value_len)?,
 
-            #[cfg(feature = "lz4")]
+            #[cfg(feature = "lz4_flex_0")]
             CompressionType::Lz4 => {
                 let compressed_value_len = reader.read_u32_varint()? as usize;
 
@@ -304,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "lz4")]
+    #[cfg(feature = "lz4_flex_0")]
     fn wal_kv_coding_roundtrip_compressed_lz4() -> crate::Result<()> {
         use lsm_tree::CompressionType::Lz4;
 
