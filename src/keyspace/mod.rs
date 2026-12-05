@@ -647,7 +647,9 @@ impl Keyspace {
     /// Will return `Err` if an IO error occurs.
     pub fn contains_key<K: AsRef<[u8]>>(&self, key: K) -> crate::Result<bool> {
         let nonce = self.supervisor.snapshot_tracker.open();
-        self.tree.contains_key(key, nonce.instant).map_err(Into::into)
+        self.tree
+            .contains_key(key, nonce.instant)
+            .map_err(Into::into)
     }
 
     /// Retrieves an item from the keyspace.
@@ -1100,7 +1102,7 @@ impl Keyspace {
 
     /// Inserts a key-value pair into the keyspace.
     ///
-    /// Keys may be up to 65536 bytes long, values up to 2^32 bytes.
+    /// Keys may be up to 65535 bytes long, values up to 2^32 bytes.
     /// Shorter keys and values result in better performance.
     ///
     /// If the key already exists, the item will be overwritten.
@@ -1158,7 +1160,7 @@ impl Keyspace {
 
     /// Removes an item from the keyspace.
     ///
-    /// The key may be up to 65536 bytes long.
+    /// The key may be up to 65535 bytes long.
     /// Shorter keys result in better performance.
     ///
     /// # Examples
@@ -1225,7 +1227,7 @@ impl Keyspace {
     /// Only use this remove if it is known that the key has only been written
     /// to once since its creation or last `remove_weak`.
     ///
-    /// The key may be up to 65536 bytes long.
+    /// The key may be up to 65535 bytes long.
     /// Shorter keys result in better performance.
     ///
     /// # Experimental

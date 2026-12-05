@@ -247,7 +247,7 @@ impl BaseTransaction {
 
     /// Inserts a key-value pair into the keyspace.
     ///
-    /// Keys may be up to 65536 bytes long, values up to 2^32 bytes.
+    /// Keys may be up to 65535 bytes long, values up to 2^32 bytes.
     /// Shorter keys and values result in better performance.
     ///
     /// If the key already exists, the item will be overwritten.
@@ -272,7 +272,7 @@ impl BaseTransaction {
 
     /// Removes an item from the keyspace.
     ///
-    /// The key may be up to 65536 bytes long.
+    /// The key may be up to 65535 bytes long.
     /// Shorter keys result in better performance.
     pub(super) fn remove<K: Into<UserKey>>(&mut self, keyspace: &Keyspace, key: K) {
         self.memtables
@@ -290,7 +290,7 @@ impl BaseTransaction {
     /// This may cause older versions of the value to be resurrected, so it should
     /// only be used and preferred in scenarios where a key is only ever written once.
     ///
-    /// The key may be up to 65536 bytes long.
+    /// The key may be up to 65535 bytes long.
     /// Shorter keys result in better performance.
     pub(super) fn remove_weak<K: Into<UserKey>>(&mut self, keyspace: &Keyspace, key: K) {
         self.memtables
