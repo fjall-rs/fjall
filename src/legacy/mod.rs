@@ -6,8 +6,7 @@ pub mod v3;
 pub mod watermark;
 
 use crate::file::{
-    remove_dir_all_if_exists, remove_file_if_exists, rewrite_atomic, BLOBS_FOLDER, TABLES_FOLDER,
-    VERSION_MARKER,
+    remove_dir_all_if_exists, rewrite_atomic, BLOBS_FOLDER, TABLES_FOLDER, VERSION_MARKER,
 };
 use crate::{file::fsync_directory, locked_file::LockedFileGuard, Config};
 use crate::{
@@ -25,10 +24,10 @@ use std::sync::Arc;
 pub fn migrate_v3_to_v4(config: Config, lock_file: LockedFileGuard) -> crate::Result<Database> {
     log::info!("Migrating v3 database to v4 format");
 
+    // IMPORTANT: Remove the manifest and WAL of a previous, crashed migration attempt.
     // TODO: refactor this to use a hwal method or so
-    remove_file_if_exists(&config.path.join("0.hwal"))?;
-    remove_file_if_exists(&config.path.join("v0"))?;
-    remove_file_if_exists(&config.path.join("current"))?;
+    crate::manifest::remove_all_fragments(&config.path)?;
+    remove_wal_fragments(&config.path)?;
 
     // IMPORTANT: Remove files of a previous, crashed migration attempt.
     //
@@ -131,6 +130,23 @@ pub fn migrate_v3_to_v4(config: Config, lock_file: LockedFileGuard) -> crate::Re
     std::fs::remove_dir_all(db.path().join("keyspaces"))?;
 
     Ok(db)
+}
+
+/// Removes every v4 WAL fragment (`{id}.hwal`).
+fn remove_wal_fragments(path: &std::path::Path) -> crate::Result<()> {
+    use hwal::{DefaultNameStrategy, NameStrategy};
+
+    for dirent in std::fs::read_dir(path)? {
+        let dirent = dirent?;
+
+        // NOTE: The WAL is created with hwal's default naming strategy
+        if DefaultNameStrategy.is_wal_file(&dirent) {
+            log::debug!("Removing WAL fragment {}", dirent.path().display());
+            std::fs::remove_file(dirent.path())?;
+        }
+    }
+
+    Ok(())
 }
 
 /// Writes all recovered v3 keyspaces into the DB manifest:

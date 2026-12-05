@@ -133,6 +133,25 @@ fn remove_stale_fragments(path: &Path, current_id: FragmentId) -> crate::Result<
     Ok(())
 }
 
+/// Removes every manifest fragment and the `current` marker.
+///
+/// IMPORTANT: Only for folders that do not hold a completed v4 database
+/// (e.g. before re-running a crashed v3 migration).
+pub fn remove_all_fragments(path: &Path) -> crate::Result<()> {
+    for dirent in std::fs::read_dir(path)? {
+        let dirent = dirent?;
+
+        if let Some(id) = ManifestNameStrategy::parse_id(&dirent.file_name()) {
+            log::debug!("Removing manifest fragment #{id}");
+            std::fs::remove_file(dirent.path())?;
+        }
+    }
+
+    crate::file::remove_file_if_exists(&path.join(CURRENT_VERSION_MARKER))?;
+
+    Ok(())
+}
+
 /// The DB manifest: keyspaces, their configuration and the version edits of their trees
 ///
 /// IMPORTANT: Lives in the [`crate::ledger::Ledger`], next to the WAL, so it is only written

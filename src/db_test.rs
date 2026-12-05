@@ -161,6 +161,69 @@ fn whitebox_db_drop_2() -> crate::Result<()> {
     Ok(())
 }
 
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+
+    for dirent in std::fs::read_dir(src)? {
+        let dirent = dirent?;
+        let to = dst.join(dirent.file_name());
+
+        if dirent.file_type()?.is_dir() {
+            copy_dir(&dirent.path(), &to)?;
+        } else {
+            std::fs::copy(dirent.path(), to)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// A v3 migration that crashed right before its last steps is run again.
+///
+/// The first attempt already rotated the manifest (flushes rotate it once it is over
+/// the threshold), so it left behind a manifest fragment other than `v0`.
+#[test]
+fn db_v3_migration_rerun_after_crash_with_rotated_manifest() -> crate::Result<()> {
+    let fixture = std::path::Path::new("test_fixture/v3_keyspace");
+
+    let dir = tempfile::tempdir()?;
+    copy_dir(fixture, dir.path())?;
+
+    // Migration attempt
+    {
+        let db = Database::builder(&dir)
+            .worker_threads_unchecked(0)
+            .manifest_rotation_threshold(1)
+            .open()?;
+
+        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        assert_eq!(Some(b"avalue".as_slice()), tree.get("a")?.as_deref());
+    }
+
+    assert!(
+        !dir.path().join("v0").try_exists()?,
+        "manifest should have been rotated during the migration",
+    );
+
+    for file in ["version", "0.jnl"] {
+        std::fs::copy(fixture.join(file), dir.path().join(file))?;
+    }
+    copy_dir(&fixture.join("keyspaces"), &dir.path().join("keyspaces"))?;
+
+    // Second migration attempt
+    {
+        let db = Database::builder(&dir)
+            .worker_threads_unchecked(0)
+            .manifest_rotation_threshold(1)
+            .open()?;
+
+        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        assert_eq!(Some(b"avalue".as_slice()), tree.get("a")?.as_deref());
+    }
+
+    Ok(())
+}
+
 /// Creating a database crashed right before the version marker was written
 #[test]
 fn db_create_again_after_crash() -> crate::Result<()> {
