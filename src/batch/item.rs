@@ -5,6 +5,11 @@
 use crate::Keyspace;
 use lsm_tree::{UserKey, UserValue, ValueType};
 
+/// The maximum length of a value (512 MiB)
+///
+/// NOTE: A write (single item or batch) is one WAL record, which is limited to 1 GiB.
+pub const MAX_VALUE_LEN: usize = 512 * 1_024 * 1_024;
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Item {
     /// Keyspace
@@ -12,12 +17,12 @@ pub struct Item {
 
     /// User-defined key - an arbitrary byte array
     ///
-    /// Supports up to 2^16 bytes
+    /// Supports up to 65535 bytes
     pub key: UserKey,
 
     /// User-defined value - an arbitrary byte array
     ///
-    /// Supports up to 65535 bytes
+    /// Supports up to 512 MiB
     pub value: UserValue,
 
     /// Tombstone marker - if this is true, the value has been deleted
@@ -51,8 +56,8 @@ impl Item {
             "Keys can be up to 65535 bytes long"
         );
         assert!(
-            u32::try_from(value.len()).is_ok(),
-            "Values can be up to 2^32 bytes long"
+            value.len() <= MAX_VALUE_LEN,
+            "Values can be up to 512 MiB long"
         );
 
         Self {

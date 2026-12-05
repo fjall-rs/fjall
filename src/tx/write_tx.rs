@@ -247,7 +247,7 @@ impl BaseTransaction {
 
     /// Inserts a key-value pair into the keyspace.
     ///
-    /// Keys may be up to 65535 bytes long, values up to 2^32 bytes.
+    /// Keys may be up to 65535 bytes long, values up to 512 MiB.
     /// Shorter keys and values result in better performance.
     ///
     /// If the key already exists, the item will be overwritten.
