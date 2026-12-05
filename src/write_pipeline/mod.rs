@@ -15,7 +15,10 @@ use crate::{
 };
 use fifo::Queue;
 use lsm_tree::SequenceNumberCounter;
-use record::{WRITE_RECORD_STATE_CONFLICTED, WRITE_RECORD_STATE_PUBLISHED};
+use record::{
+    WRITE_RECORD_STATE_CONFLICTED, WRITE_RECORD_STATE_KEYSPACE_DELETED,
+    WRITE_RECORD_STATE_PUBLISHED,
+};
 use std::sync::{
     atomic::{AtomicBool, Ordering::Acquire},
     Arc, Mutex,
@@ -151,6 +154,14 @@ impl WritePipeline {
                     .inspect_err(|_| {
                         self.state.poison_flag.poison();
                         self.abdicate();
+                    })
+                    .and_then(|result| {
+                        // NOTE: Not a pipeline failure, so this must not poison the database
+                        if record.state() == WRITE_RECORD_STATE_KEYSPACE_DELETED {
+                            Err(crate::Error::KeyspaceDeleted)
+                        } else {
+                            Ok(result)
+                        }
                     });
             }
 
@@ -177,6 +188,9 @@ impl WritePipeline {
                     }
                     WRITE_RECORD_STATE_PUBLISHED => break,
                     WRITE_RECORD_STATE_CONFLICTED => return Ok(Err(Conflict)),
+                    WRITE_RECORD_STATE_KEYSPACE_DELETED => {
+                        return Err(crate::Error::KeyspaceDeleted);
+                    }
                     _ => unreachable!(),
                 }
 

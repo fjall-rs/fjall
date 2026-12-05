@@ -10,6 +10,40 @@ use lsm_tree::{AbstractTree, SeqNo, SequenceNumberCounter, ValueType};
 use std::{collections::HashSet, sync::MutexGuard};
 use xxhash_rust::xxh3::Xxh3DefaultBuilder;
 
+/// Returns `true` if any item of the payload goes into a deleted keyspace.
+fn accesses_deleted_keyspace(payload: &WriteRecordPayload) -> bool {
+    use std::sync::atomic::Ordering::Acquire;
+
+    match payload {
+        WriteRecordPayload::Single(item) => item.keyspace.is_deleted.load(Acquire),
+        WriteRecordPayload::Multiple(items) => items
+            .iter()
+            .any(|item| item.keyspace.is_deleted.load(Acquire)),
+    }
+}
+
+/// Writes the item into its keyspace's active memtable.
+///
+/// Returns the keyspace and the size the item takes up in the memtable.
+fn apply_to_memtable(item: crate::batch::item::Item, seqno: SeqNo) -> (Keyspace, u64) {
+    let crate::batch::item::Item {
+        keyspace,
+        key,
+        value,
+        value_type,
+    } = item;
+
+    // TODO: need a better, generic write op in lsm-tree?
+    let (item_size, _) = match value_type {
+        ValueType::Value => keyspace.tree.insert(key, value, seqno),
+        ValueType::Tombstone => keyspace.tree.remove(key, seqno),
+        ValueType::WeakTombstone => keyspace.tree.remove_weak(key, seqno),
+        ValueType::Indirection => unreachable!(),
+    };
+
+    (keyspace, item_size)
+}
+
 pub struct LeaderTerm<'a> {
     ledger_lock: MutexGuard<'a, Ledger>,
     seqno: &'a SequenceNumberCounter,
@@ -53,6 +87,21 @@ impl<'a> LeaderTerm<'a> {
     }
 
     pub fn process(&mut self, write_record: &WriteRecord) -> crate::Result<()> {
+        #[expect(
+            clippy::expect_used,
+            reason = "write record can only be initialized with payload, and only the leader consumes write records (exactly once)"
+        )]
+        let payload = write_record
+            .payload
+            .take()
+            .expect("should get write record payload");
+
+        // IMPORTANT: Reject writes into deleted keyspaces (a batch as a whole, to stay atomic)
+        if accesses_deleted_keyspace(&payload) {
+            write_record.set_keyspace_deleted();
+            return Ok(());
+        }
+
         if let Some(occ) = &write_record.occ {
             if occ.oracle.has_conflict(
                 occ.instant,
@@ -69,15 +118,6 @@ impl<'a> LeaderTerm<'a> {
         }
 
         let batch_seqno = self.seqno.next();
-
-        #[expect(
-            clippy::expect_used,
-            reason = "write record can only be initialized with payload, and only the leader consumes write records (exactly once)"
-        )]
-        let payload = write_record
-            .payload
-            .take()
-            .expect("should get write record payload");
 
         #[cfg(test)]
         if write_record.error_flag {
@@ -106,41 +146,17 @@ impl<'a> LeaderTerm<'a> {
 
         match payload {
             WriteRecordPayload::Single(item) => {
-                // TODO: need a better, generic write op in lsm-tree?
-                let (item_size, _) = match item.value_type {
-                    ValueType::Value => {
-                        item.keyspace.tree.insert(item.key, item.value, batch_seqno)
-                    }
-                    ValueType::Tombstone => item.keyspace.tree.remove(item.key, batch_seqno),
-                    ValueType::WeakTombstone => {
-                        item.keyspace.tree.remove_weak(item.key, batch_seqno)
-                    }
-                    ValueType::Indirection => unreachable!(),
-                };
-
+                let (keyspace, item_size) = apply_to_memtable(item, batch_seqno);
                 batch_size += item_size;
 
-                self.keyspaces_with_possible_stall.insert(item.keyspace);
+                self.keyspaces_with_possible_stall.insert(keyspace);
             }
             WriteRecordPayload::Multiple(items) => {
                 for item in items {
-                    // TODO: need a better, generic write op
-                    let (item_size, _) = match item.value_type {
-                        ValueType::Value => {
-                            item.keyspace.tree.insert(item.key, item.value, batch_seqno)
-                        }
-                        ValueType::Tombstone => item.keyspace.tree.remove(item.key, batch_seqno),
-                        ValueType::WeakTombstone => {
-                            item.keyspace.tree.remove_weak(item.key, batch_seqno)
-                        }
-                        ValueType::Indirection => unreachable!(),
-                    };
-
+                    let (keyspace, item_size) = apply_to_memtable(item, batch_seqno);
                     batch_size += item_size;
 
-                    // IMPORTANT: Clone the handle, because we don't want to keep the keyspaces lock open
-                    self.keyspaces_with_possible_stall
-                        .insert(item.keyspace.clone());
+                    self.keyspaces_with_possible_stall.insert(keyspace);
                 }
             }
         }

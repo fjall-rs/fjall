@@ -78,3 +78,60 @@ fn keyspace_ingest() -> crate::Result<()> {
 
     Ok(())
 }
+
+#[test_log::test]
+fn batch_into_deleted_keyspace_rejected() -> crate::Result<()> {
+    use crate::DurabilityLevel::Buffer;
+
+    let folder = tempfile::tempdir()?;
+    let db = Database::builder(&folder)
+        .worker_threads_unchecked(0)
+        .open()?;
+    let items = db.keyspace("items", KeyspaceCreateOptions::default)?;
+
+    items.insert("a", "a", Buffer)?;
+    db.delete_keyspace(items.clone())?;
+    assert_eq!(0, db.supervisor.write_buffer_size.get());
+
+    assert!(matches!(
+        items.insert("a", "a", Buffer),
+        Err(crate::Error::KeyspaceDeleted),
+    ));
+
+    let mut batch = db.batch();
+    batch.insert(&items, "a", vec![0u8; 10_000]);
+    let result = batch.commit(Buffer);
+
+    // Flush everything there is to flush
+    db.flush_all()?;
+
+    assert_eq!(
+        db.supervisor.write_buffer_size.get(),
+        0,
+        "nothing is left in any memtable of a live keyspace, so the write buffer should be empty",
+    );
+    assert!(
+        matches!(result, Err(crate::Error::KeyspaceDeleted)),
+        "writing into a deleted keyspace should fail, like Keyspace::insert does",
+    );
+
+    // NOTE: A batch is atomic, so it is rejected as a whole
+    let other = db.keyspace("other", KeyspaceCreateOptions::default)?;
+
+    let mut batch = db.batch();
+    batch.insert(&other, "a", "a");
+    batch.insert(&items, "a", "a");
+    assert!(matches!(
+        batch.commit(Buffer),
+        Err(crate::Error::KeyspaceDeleted),
+    ));
+    assert!(!other.contains_key("a")?);
+    assert_eq!(0, db.supervisor.write_buffer_size.get());
+
+    // NOTE: The rejection is not a failure of the write pipeline,
+    // so the database is still writable
+    other.insert("a", "a", Buffer)?;
+    assert!(other.contains_key("a")?);
+
+    Ok(())
+}

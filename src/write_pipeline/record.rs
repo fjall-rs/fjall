@@ -20,6 +20,9 @@ pub const WRITE_RECORD_STATE_PUBLISHED: u8 = 1;
 /// Write record is conflicted by OCC
 pub const WRITE_RECORD_STATE_CONFLICTED: u8 = 2;
 
+/// Write record was rejected, because it writes into a deleted keyspace
+pub const WRITE_RECORD_STATE_KEYSPACE_DELETED: u8 = 3;
+
 pub struct OptimisticConflictCheck {
     pub(super) oracle: Arc<Oracle>,
     pub(super) instant: SeqNo,
@@ -103,6 +106,10 @@ impl WriteRecord {
 
     pub fn set_conflicted(&self) {
         self.set_state(WRITE_RECORD_STATE_CONFLICTED);
+    }
+
+    pub fn set_keyspace_deleted(&self) {
+        self.set_state(WRITE_RECORD_STATE_KEYSPACE_DELETED);
     }
 
     /// Creates a new write record.
