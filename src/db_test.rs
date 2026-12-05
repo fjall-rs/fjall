@@ -178,6 +178,33 @@ fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()>
     Ok(())
 }
 
+#[test]
+fn db_seqno_not_reused_after_delete_keyspace() -> crate::Result<()> {
+    let folder = tempfile::tempdir()?;
+
+    let seqno_before = {
+        let db = Database::builder(&folder)
+            .worker_threads_unchecked(0)
+            .open()?;
+
+        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        tree.insert("a", "a", crate::DurabilityLevel::SyncAll)?;
+
+        let other = db.keyspace("other", KeyspaceCreateOptions::default)?;
+        db.delete_keyspace(other)?;
+
+        db.next_seqno()
+    };
+
+    let db = Database::builder(&folder)
+        .worker_threads_unchecked(0)
+        .open()?;
+
+    assert_eq!(seqno_before, db.next_seqno());
+
+    Ok(())
+}
+
 /// A v3 migration that crashed right before its last steps is run again.
 ///
 /// The first attempt already rotated the manifest (flushes rotate it once it is over

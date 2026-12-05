@@ -338,17 +338,23 @@ impl Database {
 
         log::debug!("Deleting keyspace {:?} (#{})", handle.name, handle.id);
 
+        // NOTE: The seqno of the clear below
+        let seqno = self.supervisor.seqno.next();
+
         // IMPORTANT: Persist the deletion first
         //
         // NOTE: A crash after this leaves the keyspace's files behind (unreferenced),
         // but the keyspace stays deleted
-        ledger
-            .manifest
-            .append_db_edits(&[DbEditRecord::DeleteKeyspace { id: handle.id }])?;
+        //
+        // NOTE: The clear's edit is ignored on recovery (the keyspace is deleted), so its seqno
+        // would be handed out again after a reopen; so we store the seqno counter as well
+        ledger.manifest.append_db_edits(&[
+            DbEditRecord::DeleteKeyspace { id: handle.id },
+            DbEditRecord::SetSeqnoCounter { next: seqno + 1 },
+        ])?;
 
         // NOTE: Drops all tables and blob files (they are removed once nothing references them),
         // the edit is ignored on recovery, because the keyspace is deleted
-        let seqno = self.supervisor.seqno.next();
 
         let freed_bytes = handle
             .version_set_provider
