@@ -15,18 +15,18 @@ pub trait Readable {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "my_value")?;
+    /// tree.insert("a", "my_value", DurabilityLevel::Buffer)?;
     ///
     /// let snapshot = db.snapshot();
     /// let item = snapshot.get(&tree, "a")?;
     /// assert_eq!(Some("my_value".as_bytes().into()), item);
     ///
-    /// tree.insert("b", "my_updated_value")?;
+    /// tree.insert("b", "my_updated_value", DurabilityLevel::Buffer)?;
     ///
     /// // Repeatable read
     /// let item = snapshot.get(&tree, "a")?;
@@ -49,12 +49,12 @@ pub trait Readable {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "my_value")?;
+    /// tree.insert("a", "my_value", DurabilityLevel::Buffer)?;
     ///
     /// let snapshot = db.snapshot();
     /// assert!(snapshot.contains_key(&tree, "a")?);
@@ -77,14 +77,14 @@ pub trait Readable {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("1", "abc")?;
-    /// tree.insert("3", "abc")?;
-    /// tree.insert("5", "abc")?;
+    /// tree.insert("1", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("3", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("5", "abc", DurabilityLevel::Buffer)?;
     ///
     /// let key = db.snapshot().first_key_value(&tree).expect("item should exist").key()?;
     /// assert_eq!(&*key, "1".as_bytes());
@@ -99,14 +99,14 @@ pub trait Readable {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("1", "abc")?;
-    /// tree.insert("3", "abc")?;
-    /// tree.insert("5", "abc")?;
+    /// tree.insert("1", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("3", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("5", "abc", DurabilityLevel::Buffer)?;
     ///
     /// let key = db.snapshot().last_key_value(&tree).expect("item should exist").key()?;
     /// assert_eq!(&*key, "5".as_bytes());
@@ -120,18 +120,18 @@ pub trait Readable {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "my_value")?;
+    /// tree.insert("a", "my_value", DurabilityLevel::Buffer)?;
     ///
     /// let snapshot = db.snapshot();
     /// let item = snapshot.size_of(&tree, "a")?.unwrap_or_default();
     /// assert_eq!("my_value".len() as u32, item);
     ///
-    /// tree.insert("b", "my_updated_value")?;
+    /// tree.insert("b", "my_updated_value", DurabilityLevel::Buffer)?;
     ///
     /// // Repeatable read
     /// let item = snapshot.size_of(&tree, "a")?.unwrap_or_default();
@@ -156,14 +156,14 @@ pub trait Readable {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
     /// assert!(db.snapshot().is_empty(&tree)?);
     ///
-    /// tree.insert("a", "abc")?;
+    /// tree.insert("a", "abc", DurabilityLevel::Buffer)?;
     /// assert!(!db.snapshot().is_empty(&tree)?);
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -189,14 +189,14 @@ pub trait Readable {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
-    /// tree.insert("f", "abc")?;
-    /// tree.insert("g", "abc")?;
+    /// tree.insert("a", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("f", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("g", "abc", DurabilityLevel::Buffer)?;
     ///
     /// assert_eq!(3, db.snapshot().iter(&tree).count());
     /// #
@@ -216,18 +216,18 @@ pub trait Readable {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "my_value")?;
-    /// tree.insert("b", "my_value2")?;
+    /// tree.insert("a", "my_value", DurabilityLevel::Buffer)?;
+    /// tree.insert("b", "my_value2", DurabilityLevel::Buffer)?;
     ///
     /// let snapshot = db.snapshot();
     /// assert_eq!(2, snapshot.len(&tree)?);
     ///
-    /// tree.insert("c", "my_value3")?;
+    /// tree.insert("c", "my_value3", DurabilityLevel::Buffer)?;
     ///
     /// // Repeatable read
     /// assert_eq!(2, snapshot.len(&tree)?);
@@ -262,14 +262,14 @@ pub trait Readable {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
-    /// tree.insert("f", "abc")?;
-    /// tree.insert("g", "abc")?;
+    /// tree.insert("a", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("f", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("g", "abc", DurabilityLevel::Buffer)?;
     ///
     /// assert_eq!(2, db.snapshot().range(&tree, "a"..="f").count());
     /// #
@@ -290,14 +290,14 @@ pub trait Readable {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
-    /// tree.insert("ab", "abc")?;
-    /// tree.insert("abc", "abc")?;
+    /// tree.insert("a", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("ab", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("abc", "abc", DurabilityLevel::Buffer)?;
     ///
     /// assert_eq!(2, db.snapshot().prefix(&tree, "ab").count());
     /// #

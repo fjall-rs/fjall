@@ -84,13 +84,13 @@ fn main() -> fjall::Result<()> {
     let items = db.keyspace("my_items", KeyspaceCreateOptions::default)?;
 
     // Write some data
-    items.insert("a", "hello")?;
+    items.insert("a", "hello", DurabilityLevel::Buffer)?;
 
     // And retrieve it
     let bytes = items.get("a")?;
 
     // Or remove it again
-    items.remove("a")?;
+    items.remove("a", DurabilityLevel::Buffer)?;
 
     // Search by prefix
     for kv in items.prefix("prefix") {

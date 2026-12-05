@@ -228,7 +228,7 @@ impl Database {
     /// let db = Database::builder(folder).open()?;
     /// let items = db.keyspace("my_items", KeyspaceCreateOptions::default)?;
     ///
-    /// items.insert("a", "hello")?;
+    /// items.insert("a", "hello", DurabilityLevel::Buffer)?;
     ///
     /// db.persist(DurabilityLevel::SyncAll)?;
     /// #

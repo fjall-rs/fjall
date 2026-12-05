@@ -35,17 +35,21 @@ impl SingleWriterTxKeyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{OptimisticTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
-    /// # let db = OptimisticTxDatabase::builder(folder).open()?;
+    /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
     /// assert_eq!(tree.approximate_len(), 0);
     ///
-    /// tree.insert("1", "abc")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "1", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     /// assert_eq!(tree.approximate_len(), 1);
     ///
-    /// tree.remove("1")?;
+    /// let mut tx = db.write_tx();
+    /// tx.remove(&tree, "1");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     /// // Oops! approximate_len will not be reliable here
     /// assert_eq!(tree.approximate_len(), 2);
     /// #

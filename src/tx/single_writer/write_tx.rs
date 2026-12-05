@@ -97,7 +97,9 @@ impl WriteTransaction {
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx();
     ///
@@ -105,7 +107,7 @@ impl WriteTransaction {
     /// assert_eq!(b"abc", &*taken);
     /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert!(item.is_none());
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -134,7 +136,9 @@ impl WriteTransaction {
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx();
     ///
@@ -142,7 +146,7 @@ impl WriteTransaction {
     /// assert_eq!(b"def", &*updated);
     /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert_eq!(Some("def".as_bytes().into()), item);
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -155,7 +159,9 @@ impl WriteTransaction {
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx();
     ///
@@ -163,7 +169,7 @@ impl WriteTransaction {
     /// assert!(updated.is_none());
     /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert!(item.is_none());
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -193,7 +199,9 @@ impl WriteTransaction {
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx();
     ///
@@ -201,7 +209,7 @@ impl WriteTransaction {
     /// assert_eq!(b"abc", &*prev);
     /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert_eq!(Some("def".as_bytes().into()), item);
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -214,7 +222,9 @@ impl WriteTransaction {
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx();
     ///
@@ -222,7 +232,7 @@ impl WriteTransaction {
     /// assert_eq!(b"abc", &*prev);
     /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert!(item.is_none());
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -250,13 +260,15 @@ impl WriteTransaction {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "previous_value")?;
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "previous_value");
+    /// tx.commit(DurabilityLevel::Buffer)?;
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     ///
     /// let mut tx = db.write_tx();
     /// tx.insert(&tree, "a", "new_value");
@@ -264,7 +276,7 @@ impl WriteTransaction {
     /// drop(tx);
     ///
     /// // Write was not committed
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     /// #
     /// # Ok::<(), fjall::Error>(())
     /// ```
@@ -285,13 +297,15 @@ impl WriteTransaction {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "previous_value")?;
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "previous_value");
+    /// tx.commit(DurabilityLevel::Buffer)?;
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     ///
     /// let mut tx = db.write_tx();
     /// tx.remove(&tree, "a");
@@ -303,7 +317,7 @@ impl WriteTransaction {
     /// drop(tx);
     ///
     /// // Deletion was not committed
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     /// #
     /// # Ok::<(), fjall::Error>(())
     /// ```
@@ -325,13 +339,15 @@ impl WriteTransaction {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "previous_value")?;
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "previous_value");
+    /// tx.commit(DurabilityLevel::Buffer)?;
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     ///
     /// let mut tx = db.write_tx();
     /// tx.remove_weak(&tree, "a");
@@ -343,7 +359,7 @@ impl WriteTransaction {
     /// drop(tx);
     ///
     /// // Deletion was not committed
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     /// #
     /// # Ok::<(), fjall::Error>(())
     /// ```

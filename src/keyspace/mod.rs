@@ -178,12 +178,12 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "a")?;
+    /// tree.insert("a", "a", DurabilityLevel::Buffer)?;
     /// assert!(tree.contains_key("a")?);
     ///
     /// tree.clear()?;
@@ -446,14 +446,14 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
-    /// tree.insert("f", "abc")?;
-    /// tree.insert("g", "abc")?;
+    /// tree.insert("a", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("f", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("g", "abc", DurabilityLevel::Buffer)?;
     /// assert_eq!(3, tree.iter().count());
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -475,14 +475,14 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
-    /// tree.insert("f", "abc")?;
-    /// tree.insert("g", "abc")?;
+    /// tree.insert("a", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("f", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("g", "abc", DurabilityLevel::Buffer)?;
     /// assert_eq!(2, tree.range("a"..="f").count());
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -502,14 +502,14 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
-    /// tree.insert("ab", "abc")?;
-    /// tree.insert("abc", "abc")?;
+    /// tree.insert("a", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("ab", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("abc", "abc", DurabilityLevel::Buffer)?;
     /// assert_eq!(2, tree.prefix("ab").count());
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -531,17 +531,17 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
     /// assert_eq!(tree.approximate_len(), 0);
     ///
-    /// tree.insert("1", "abc")?;
+    /// tree.insert("1", "abc", DurabilityLevel::Buffer)?;
     /// assert_eq!(tree.approximate_len(), 1);
     ///
-    /// tree.remove("1")?;
+    /// tree.remove("1", DurabilityLevel::Buffer)?;
     /// // Oops! approximate_len will not be reliable here
     /// assert_eq!(tree.approximate_len(), 2);
     /// #
@@ -567,16 +567,16 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
     /// assert_eq!(tree.len()?, 0);
     ///
-    /// tree.insert("1", "abc")?;
-    /// tree.insert("3", "abc")?;
-    /// tree.insert("5", "abc")?;
+    /// tree.insert("1", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("3", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("5", "abc", DurabilityLevel::Buffer)?;
     /// assert_eq!(tree.len()?, 3);
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -603,14 +603,14 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
     /// assert!(tree.is_empty()?);
     ///
-    /// tree.insert("a", "abc")?;
+    /// tree.insert("a", "abc", DurabilityLevel::Buffer)?;
     /// assert!(!tree.is_empty()?);
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -629,14 +629,14 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
     /// assert!(!tree.contains_key("a")?);
     ///
-    /// tree.insert("a", "abc")?;
+    /// tree.insert("a", "abc", DurabilityLevel::Buffer)?;
     /// assert!(tree.contains_key("a")?);
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -657,12 +657,12 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "my_value")?;
+    /// tree.insert("a", "my_value", DurabilityLevel::Buffer)?;
     ///
     /// let item = tree.get("a")?;
     /// assert_eq!(Some("my_value".as_bytes().into()), item);
@@ -683,12 +683,12 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "my_value")?;
+    /// tree.insert("a", "my_value", DurabilityLevel::Buffer)?;
     ///
     /// let len = tree.size_of("a")?.unwrap_or_default();
     /// assert_eq!("my_value".len() as u32, len);
@@ -710,14 +710,14 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("1", "abc")?;
-    /// tree.insert("3", "abc")?;
-    /// tree.insert("5", "abc")?;
+    /// tree.insert("1", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("3", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("5", "abc", DurabilityLevel::Buffer)?;
     ///
     /// let key = tree.first_key_value().expect("item should exist").key()?;
     /// assert_eq!(&*key, "1".as_bytes());
@@ -735,14 +735,14 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("1", "abc")?;
-    /// tree.insert("3", "abc")?;
-    /// tree.insert("5", "abc")?;
+    /// tree.insert("1", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("3", "abc", DurabilityLevel::Buffer)?;
+    /// tree.insert("5", "abc", DurabilityLevel::Buffer)?;
     ///
     /// let key = tree.last_key_value().expect("item should exist").key()?;
     /// assert_eq!(&*key, "5".as_bytes());
@@ -1110,12 +1110,12 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// tree.insert("a", "abc", DurabilityLevel::Buffer)?;
     ///
     /// assert!(!tree.is_empty()?);
     /// #
@@ -1166,17 +1166,17 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// tree.insert("a", "abc", DurabilityLevel::Buffer)?;
     ///
     /// let item = tree.get("a")?.expect("should have item");
     /// assert_eq!("abc".as_bytes(), &*item);
     ///
-    /// tree.remove("a")?;
+    /// tree.remove("a", DurabilityLevel::Buffer)?;
     ///
     /// let item = tree.get("a")?;
     /// assert_eq!(None, item);
@@ -1237,17 +1237,17 @@ impl Keyspace {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// tree.insert("a", "abc", DurabilityLevel::Buffer)?;
     ///
     /// let item = tree.get("a")?.expect("should have item");
     /// assert_eq!("abc".as_bytes(), &*item);
     ///
-    /// tree.remove_weak("a")?;
+    /// tree.remove_weak("a", DurabilityLevel::Buffer)?;
     ///
     /// let item = tree.get("a")?;
     /// assert_eq!(None, item);

@@ -92,7 +92,9 @@ impl SingleWriterTxDatabase {
     /// let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// let items = db.keyspace("my_items", KeyspaceCreateOptions::default)?;
     ///
-    /// items.insert("a", "hello")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&items, "a", "hello");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// db.persist(DurabilityLevel::SyncAll)?;
     /// #
@@ -113,12 +115,14 @@ impl SingleWriterTxDatabase {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{KeyspaceCreateOptions, SingleWriterTxDatabase};
+    /// # use fjall::{DurabilityLevel, KeyspaceCreateOptions, SingleWriterTxDatabase};
     /// # let folder = tempfile::tempdir()?;
     /// let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// let items = db.keyspace("my_items", KeyspaceCreateOptions::default)?;
     ///
-    /// items.insert("a", "hello")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&items, "a", "hello");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     /// db.flush_all()?;
     /// # assert_eq!(1, items.inner().table_count());
     /// #
