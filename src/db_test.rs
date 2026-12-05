@@ -179,6 +179,51 @@ fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()>
 }
 
 #[test]
+fn db_flush_after_crash_with_orphan_table() -> crate::Result<()> {
+    let folder = tempfile::tempdir()?;
+    let crashed = tempfile::tempdir()?;
+
+    {
+        let db = Database::builder(&folder)
+            .worker_threads_unchecked(0)
+            .open()?;
+
+        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        tree.insert("a", "a", crate::DurabilityLevel::SyncAll)?;
+
+        copy_dir(folder.path(), crashed.path())?;
+
+        tree.flush(true)?;
+        assert_eq!(1, tree.table_count());
+
+        copy_dir(
+            &folder.path().join("tables"),
+            &crashed.path().join("tables"),
+        )?;
+    }
+
+    {
+        let db = Database::builder(&crashed)
+            .worker_threads_unchecked(0)
+            .open()?;
+
+        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        assert!(tree.contains_key("a")?);
+
+        let result = tree.flush(true);
+
+        assert!(
+            result.is_ok(),
+            "flush after crash recovery failed: {result:?}"
+        );
+        assert_eq!(1, tree.table_count());
+        assert!(tree.contains_key("a")?);
+    }
+
+    Ok(())
+}
+
+#[test]
 fn db_seqno_not_reused_after_delete_keyspace() -> crate::Result<()> {
     let folder = tempfile::tempdir()?;
 

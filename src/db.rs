@@ -11,7 +11,9 @@ use crate::{
         BLOBS_FOLDER, LOCK_FILE, TABLES_FOLDER, VERSION_MARKER,
     },
     file_resolver::KeyspaceFileResolver,
-    keyspace::{apply_to_base_config, name::is_valid_keyspace_name, KeyspaceKey},
+    keyspace::{
+        apply_to_base_config, name::is_valid_keyspace_name, InternalKeyspaceId, KeyspaceKey,
+    },
     locked_file::LockedFileGuard,
     manifest::{DbEditRecord, Manifest},
     poison::{PoisonDart, PoisonSignal},
@@ -857,6 +859,13 @@ impl Database {
                     }
                 }
 
+                // IMPORTANT: Before anything can write a new table or blob file
+                remove_unreferenced_files(
+                    db.path(),
+                    keyspace_versions,
+                    manifest_recovery_result.legacy_watermark,
+                )?;
+
                 // IMPORTANT: Continue after every item in the keyspaces' tables (and cleared items):
                 // the flush watermark is at or above all of them. The highest `SetVersionSeqno`
                 // above does not cover migrated v3 trees, whose versions have no seqno; their
@@ -1010,4 +1019,87 @@ impl Database {
 
         Ok(db)
     }
+}
+
+/// Returns `true` if the file name is one we give to table and blob files:
+/// `<id>`, or `<keyspace ID>_<id>` for migrated v3 files.
+fn is_data_file_name(name: &std::ffi::OsStr) -> bool {
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+
+    name.to_str()
+        .is_some_and(|name| match name.split_once('_') {
+            Some((keyspace_id, id)) => is_number(keyspace_id) && is_number(id),
+            None => is_number(name),
+        })
+}
+
+/// Removes all table and blob files that no keyspace refers to.
+///
+/// IMPORTANT: `keyspace_versions` needs to be the current version of every (live) keyspace.
+fn remove_unreferenced_files(
+    db_path: &Path,
+    keyspace_versions: &HashMap<InternalKeyspaceId, lsm_tree::RawVersionData>,
+    legacy: Option<crate::legacy::watermark::LegacyWatermark>,
+) -> crate::Result<()> {
+    use lsm_tree::FileResolver;
+    use std::{collections::HashSet, ffi::OsString};
+
+    let mut referenced_tables = HashSet::<OsString>::default();
+    let mut referenced_blob_files = HashSet::<OsString>::default();
+
+    for (&keyspace_id, version) in keyspace_versions {
+        // NOTE: Same resolver as the trees use, so migrated v3 files are found as well
+        let resolver = KeyspaceFileResolver {
+            db_path: db_path.to_path_buf(),
+            keyspace_id,
+            legacy,
+        };
+
+        referenced_tables.extend(version.tables().filter_map(|table| {
+            resolver
+                .resolve_table(table.id())
+                .file_name()
+                .map(Into::into)
+        }));
+
+        referenced_blob_files.extend(version.blob_files().iter().filter_map(|blob_file| {
+            resolver
+                .resolve_blob_file(blob_file.id())
+                .file_name()
+                .map(Into::into)
+        }));
+    }
+
+    for (folder, referenced) in [
+        (TABLES_FOLDER, &referenced_tables),
+        (BLOBS_FOLDER, &referenced_blob_files),
+    ] {
+        let folder = db_path.join(folder);
+        let mut removed_any = false;
+
+        for dirent in std::fs::read_dir(&folder)? {
+            let dirent = dirent?;
+            let file_name = dirent.file_name();
+
+            if referenced.contains(&file_name) {
+                continue;
+            }
+
+            // NOTE: Be conservative, only remove what looks like one of our files
+            if !is_data_file_name(&file_name) || !dirent.file_type()?.is_file() {
+                log::warn!("Ignoring unknown file {}", dirent.path().display());
+                continue;
+            }
+
+            log::debug!("Removing unreferenced file {}", dirent.path().display());
+            std::fs::remove_file(dirent.path())?;
+            removed_any = true;
+        }
+
+        if removed_any {
+            fsync_directory(&folder)?;
+        }
+    }
+
+    Ok(())
 }
