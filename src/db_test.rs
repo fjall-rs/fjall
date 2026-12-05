@@ -241,3 +241,24 @@ fn db_create_again_after_crash() -> crate::Result<()> {
 
     Ok(())
 }
+
+/// Values may be up to 512 MiB, larger ones are rejected before they reach the WAL
+#[test]
+#[should_panic = "Values can be up to 512 MiB long"]
+#[expect(clippy::unwrap_used)]
+fn db_value_larger_than_512_mib() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let db = Database::builder(&dir)
+        .worker_threads_unchecked(0)
+        .open()
+        .unwrap();
+
+    let tree = db
+        .keyspace("default", KeyspaceCreateOptions::default)
+        .unwrap();
+
+    let big = crate::Slice::from(vec![0u8; crate::batch::item::MAX_VALUE_LEN + 1]);
+
+    let _ = tree.insert("big", big, Buffer);
+}
