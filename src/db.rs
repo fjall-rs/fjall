@@ -627,6 +627,19 @@ impl Database {
         ]))
         .open()?;
 
+        // IMPORTANT: The meta keyspace never writes through the journal, so
+        // its sequence numbers are not covered by the journal and user
+        // keyspace recovery below. Restore the shared counter from it as
+        // well, otherwise the first meta keyspace write after a reopen can
+        // get a sequence number at or below one that is already present in
+        // the meta keyspace, letting older tombstones shadow new entries
+        // (see #360).
+        let maybe_next_seqno = meta_tree
+            .get_highest_seqno()
+            .map(|x| x + 1)
+            .unwrap_or_default();
+        seqno.fetch_max(maybe_next_seqno);
+
         let keyspaces = Arc::new(RwLock::default());
 
         let meta_keyspace = MetaKeyspace::new(
