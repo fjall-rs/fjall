@@ -132,6 +132,9 @@ Also, when dropped, the database will try to persist the journal *to disk* synch
 
 Fjall is internally synchronized for multi-*threaded* access, so you can clone around the `Database` and `Keyspace`s as needed, without needing to lock yourself.
 
+> [!WARNING]
+> Keep at least one `Database` handle alive for as long as any `Keyspace` is in use. Keyspace handles alone do not keep the database's background workers alive. Dropping the last `Database` handle while keyspaces remain can stop compaction and cause writes to block when compaction debt builds up.
+
 For an async example, see the [`tokio`](https://github.com/fjall-rs/fjall/tree/main/examples/tokio) example.
 
 ## Memory usage

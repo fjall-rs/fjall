@@ -114,9 +114,13 @@ impl Drop for DatabaseInner {
 /// A database is a single logical database
 /// which can house multiple keyspaces
 ///
-/// In your application, you should create a single database
-/// and keep it around for as long as needed
-/// (as long as you are using its keyspaces).
+/// Create a single database and keep at least one [`Database`] handle alive for
+/// as long as any of its keyspaces are in use.
+///
+/// Keyspace handles do not keep the database's background workers alive. If the
+/// last `Database` handle is dropped while keyspace handles still exist,
+/// compaction can stop and writes may block once compaction debt builds up.
+/// Clone the `Database` handle when sharing it between application components.
 #[derive(Clone)]
 #[doc(alias = "database")]
 #[doc(alias = "collection")]
