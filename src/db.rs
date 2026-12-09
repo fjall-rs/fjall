@@ -853,6 +853,7 @@ impl Database {
             &db.supervisor,
             &db.stats,
             &PoisonDart::new(db.is_poisoned.clone()),
+            &db.stop_signal,
             &db.active_thread_counter,
         )?;
 
@@ -960,6 +961,7 @@ impl Database {
             &db.supervisor,
             &db.stats,
             &PoisonDart::new(db.is_poisoned.clone()),
+            &db.stop_signal,
             &db.active_thread_counter,
         )?;
 
