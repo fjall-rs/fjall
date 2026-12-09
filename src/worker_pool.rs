@@ -64,6 +64,7 @@ impl WorkerPool {
         supervisor: &Supervisor,
         stats: &Arc<Stats>,
         poison_dart: &PoisonDart,
+        stop_signal: &lsm_tree::stop_signal::StopSignal,
         thread_counter: &Arc<AtomicUsize>,
     ) -> crate::Result<()> {
         log::debug!("Starting worker pool with {pool_size} threads");
@@ -81,6 +82,7 @@ impl WorkerPool {
                         supervisor: supervisor.clone(),
                         stats: stats.clone(),
                         sender: self.sender.clone(),
+                        stop_signal: stop_signal.clone(),
                     };
 
                     let thread_counter = thread_counter.clone();
@@ -164,6 +166,7 @@ struct WorkerState {
     rx: flume::Receiver<WorkerMessage>,
     sender: flume::Sender<WorkerMessage>,
     stats: Arc<Stats>,
+    stop_signal: lsm_tree::stop_signal::StopSignal,
 }
 
 fn process_flush_task(ctx: &WorkerState, task: &crate::flush::Task) -> crate::Result<()> {
@@ -195,7 +198,7 @@ fn process_flush_task(ctx: &WorkerState, task: &crate::flush::Task) -> crate::Re
                     journal_manager.get_keyspaces_to_flush_for_oldest_journal_eviction();
 
                 for keyspace in stragglers {
-                    log::info!("Rotating {:?} to try to reduce journal size", keyspace.name,);
+                    log::info!("Rotating {:?} to try to reduce journal size", keyspace.name);
                     keyspace.request_rotation();
                 }
             }
@@ -229,22 +232,20 @@ fn process_flush_task(ctx: &WorkerState, task: &crate::flush::Task) -> crate::Re
 }
 
 fn worker_tick(ctx: &WorkerState) -> crate::Result<bool> {
-    let item = match ctx.rx.try_recv() {
-        Ok(item) => item,
-        Err(flume::TryRecvError::Disconnected) => return Ok(true),
-        Err(flume::TryRecvError::Empty) => {
-            // Drain any flush task whose `WorkerMessage::Flush` notification was
-            // dropped when the bounded queue was full, before blocking in `recv()`.
-            if let Some(task) = ctx.supervisor.flush_manager.dequeue() {
-                process_flush_task(ctx, &task)?;
-                return Ok(false);
-            }
+    if ctx.stop_signal.is_stopped() {
+        return Ok(true);
+    }
 
-            let Ok(item) = ctx.rx.recv() else {
-                return Ok(true);
-            };
-            item
-        }
+    // Service pending flush tasks ahead of queued messages so dropped
+    // `WorkerMessage::Flush` notifications never stall flushes, even while
+    // other messages remain queued.
+    if let Some(task) = ctx.supervisor.flush_manager.dequeue() {
+        process_flush_task(ctx, &task)?;
+        return Ok(false);
+    }
+
+    let Ok(item) = ctx.rx.recv() else {
+        return Ok(true);
     };
 
     log::trace!("Worker #{} got message: {item:?}", ctx.worker_id);
@@ -463,18 +464,69 @@ mod tests {
             rx: db.worker_pool.rx.clone(),
             sender: db.worker_pool.sender.clone(),
             stats: db.stats.clone(),
+            stop_signal: db.stop_signal.clone(),
         };
 
-        // Drain all stale RotateMemtable messages; none of them enqueue a Flush notification.
-        while !db.worker_pool.rx.is_empty() {
-            assert!(!worker_tick(&state)?);
-        }
-        assert_eq!(1, db.supervisor.flush_manager.len());
-
-        // With the queue now empty, worker_tick must service the pending flush task
-        // instead of blocking indefinitely in `recv()`.
+        // Even while stale RotateMemtable messages remain queued, worker_tick
+        // prioritizes and drains the pending flush task immediately.
         assert!(!worker_tick(&state)?);
         assert_eq!(0, db.supervisor.flush_manager.len());
+        assert_eq!(0, ks.tree.sealed_memtable_count());
+
+        Ok(())
+    }
+
+    /// Filling the flush queue past the old bounded capacity (1_000) and then
+    /// running a valid rotation on a single worker must not deadlock in
+    /// `FlushManager::enqueue`, and pending flush work must remain runnable even
+    /// while messages remain in the worker queue.
+    #[test]
+    fn single_worker_does_not_block_when_flush_queue_exceeds_worker_queue_capacity(
+    ) -> crate::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let db = Database::builder(&folder)
+            .worker_threads_unchecked(0)
+            .open()?;
+
+        let ks = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        ks.insert("a", "b")?;
+
+        // Fill the flush queue past the previous 1_000 bound.
+        for _ in 0..1_000 {
+            db.supervisor
+                .flush_manager
+                .enqueue(Arc::new(crate::flush::Task {
+                    keyspace: ks.clone(),
+                }));
+        }
+        assert_eq!(1_000, db.supervisor.flush_manager.len());
+
+        // Also leave a message in the worker queue while rotating.
+        let active_id = ks.tree.active_memtable().id();
+        db.worker_pool
+            .sender
+            .try_send(WorkerMessage::Compact(ks.clone()))
+            .ok();
+
+        // A valid rotation must enqueue its flush task without blocking.
+        let journal_writer = db.supervisor.journal.get_writer()?;
+        assert!(ks.inner_rotate_memtable(journal_writer, active_id)?);
+        assert_eq!(1_001, db.supervisor.flush_manager.len());
+
+        let state = WorkerState {
+            pool_size: 1,
+            worker_id: 0,
+            supervisor: db.supervisor.clone(),
+            rx: db.worker_pool.rx.clone(),
+            sender: db.worker_pool.sender.clone(),
+            stats: db.stats.clone(),
+            stop_signal: db.stop_signal.clone(),
+        };
+
+        // Pending flush tasks run even while messages remain in `rx`.
+        assert!(!db.worker_pool.rx.is_empty());
+        assert!(!worker_tick(&state)?);
+        assert_eq!(1_000, db.supervisor.flush_manager.len());
         assert_eq!(0, ks.tree.sealed_memtable_count());
 
         Ok(())
