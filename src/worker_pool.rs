@@ -166,9 +166,85 @@ struct WorkerState {
     stats: Arc<Stats>,
 }
 
+fn process_flush_task(ctx: &WorkerState, task: &crate::flush::Task) -> crate::Result<()> {
+    {
+        log::trace!("acquiring journal lock to maybe rotate journal");
+        let mut journal_writer = ctx.supervisor.journal.get_writer()?;
+
+        if journal_writer.pos()? > 64_000_000 {
+            #[expect(clippy::expect_used)]
+            let mut journal_manager = ctx
+                .supervisor
+                .journal_manager
+                .write()
+                .expect("lock is poisoned");
+
+            let seqno_map = {
+                #[expect(clippy::expect_used)]
+                let keyspaces = ctx.supervisor.keyspaces.write().expect("lock is poisoned");
+
+                ctx.supervisor.build_seqno_map(&keyspaces)
+            };
+
+            journal_manager.rotate_journal(&mut journal_writer, seqno_map)?;
+
+            if journal_manager.disk_space_used()
+                >= ctx.supervisor.db_config.max_journaling_size_in_bytes
+            {
+                let stragglers =
+                    journal_manager.get_keyspaces_to_flush_for_oldest_journal_eviction();
+
+                for keyspace in stragglers {
+                    log::info!("Rotating {:?} to try to reduce journal size", keyspace.name,);
+                    keyspace.request_rotation();
+                }
+            }
+        } else {
+            // https://github.com/fjall-rs/fjall/issues/329
+            journal_writer.persist(crate::PersistMode::SyncAll)?;
+        }
+    }
+
+    run_flush(
+        task,
+        &ctx.supervisor.write_buffer_size,
+        &ctx.supervisor.snapshot_tracker,
+        &ctx.stats,
+    )?;
+
+    for _ in 0..ctx.pool_size {
+        ctx.sender
+            .try_send(WorkerMessage::Compact(task.keyspace.clone()))
+            .ok();
+    }
+
+    #[expect(clippy::expect_used)]
+    ctx.supervisor
+        .journal_manager
+        .write()
+        .expect("lock is poisoned")
+        .maintenance()?;
+
+    Ok(())
+}
+
 fn worker_tick(ctx: &WorkerState) -> crate::Result<bool> {
-    let Ok(item) = ctx.rx.recv() else {
-        return Ok(true);
+    let item = match ctx.rx.try_recv() {
+        Ok(item) => item,
+        Err(flume::TryRecvError::Disconnected) => return Ok(true),
+        Err(flume::TryRecvError::Empty) => {
+            // Drain any flush task whose `WorkerMessage::Flush` notification was
+            // dropped when the bounded queue was full, before blocking in `recv()`.
+            if let Some(task) = ctx.supervisor.flush_manager.dequeue() {
+                process_flush_task(ctx, &task)?;
+                return Ok(false);
+            }
+
+            let Ok(item) = ctx.rx.recv() else {
+                return Ok(true);
+            };
+            item
+        }
     };
 
     log::trace!("Worker #{} got message: {item:?}", ctx.worker_id);
@@ -187,65 +263,7 @@ fn worker_tick(ctx: &WorkerState) -> crate::Result<bool> {
                 return Ok(false);
             };
 
-            {
-                log::trace!("acquiring journal lock to maybe rotate journal");
-                let mut journal_writer = ctx.supervisor.journal.get_writer()?;
-
-                if journal_writer.pos()? > 64_000_000 {
-                    #[expect(clippy::expect_used)]
-                    let mut journal_manager = ctx
-                        .supervisor
-                        .journal_manager
-                        .write()
-                        .expect("lock is poisoned");
-
-                    let seqno_map = {
-                        #[expect(clippy::expect_used)]
-                        let keyspaces = ctx.supervisor.keyspaces.write().expect("lock is poisoned");
-
-                        ctx.supervisor.build_seqno_map(&keyspaces)
-                    };
-
-                    journal_manager.rotate_journal(&mut journal_writer, seqno_map)?;
-
-                    if journal_manager.disk_space_used()
-                        >= ctx.supervisor.db_config.max_journaling_size_in_bytes
-                    {
-                        let stragglers =
-                            journal_manager.get_keyspaces_to_flush_for_oldest_journal_eviction();
-
-                        for keyspace in stragglers {
-                            log::info!(
-                                "Rotating {:?} to try to reduce journal size",
-                                keyspace.name,
-                            );
-                            keyspace.request_rotation();
-                        }
-                    }
-                } else {
-                    // https://github.com/fjall-rs/fjall/issues/329
-                    journal_writer.persist(crate::PersistMode::SyncAll)?;
-                }
-            }
-
-            run_flush(
-                &task,
-                &ctx.supervisor.write_buffer_size,
-                &ctx.supervisor.snapshot_tracker,
-                &ctx.stats,
-            )?;
-
-            for _ in 0..ctx.pool_size {
-                ctx.sender
-                    .try_send(WorkerMessage::Compact(task.keyspace.clone()))
-                    .ok();
-            }
-
-            ctx.supervisor
-                .journal_manager
-                .write()
-                .expect("lock is poisoned")
-                .maintenance()?;
+            process_flush_task(ctx, &task)?;
         }
         WorkerMessage::Compact(keyspace) => {
             // NOTE: Let one worker prioritize flushing if there are pending flushes
@@ -408,6 +426,56 @@ mod tests {
         let rotated = ks.rotate_memtable()?;
         assert!(rotated);
         assert_eq!(1, db.supervisor.flush_manager.len());
+
+        Ok(())
+    }
+
+    /// Even if a `WorkerMessage::Flush` notification is dropped because the queue
+    /// was filled with stale `RotateMemtable` messages, the worker must still
+    /// dequeue and run the pending flush task before blocking in `recv()`.
+    #[test]
+    fn worker_flushes_pending_task_when_flush_notification_was_dropped() -> crate::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let db = Database::builder(&folder)
+            .worker_threads_unchecked(0)
+            .open()?;
+
+        let ks = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        ks.insert("a", "b")?;
+
+        let active_id = ks.tree.active_memtable().id();
+        while db
+            .worker_pool
+            .sender
+            .try_send(WorkerMessage::RotateMemtable(ks.clone(), active_id))
+            .is_ok()
+        {}
+        assert!(db.worker_pool.sender.is_full());
+
+        // Rotates the active memtable, enqueues a FlushTask, and drops WorkerMessage::Flush.
+        assert!(ks.rotate_memtable()?);
+        assert_eq!(1, db.supervisor.flush_manager.len());
+
+        let state = WorkerState {
+            pool_size: 1,
+            worker_id: 0,
+            supervisor: db.supervisor.clone(),
+            rx: db.worker_pool.rx.clone(),
+            sender: db.worker_pool.sender.clone(),
+            stats: db.stats.clone(),
+        };
+
+        // Drain all stale RotateMemtable messages; none of them enqueue a Flush notification.
+        while !db.worker_pool.rx.is_empty() {
+            assert!(!worker_tick(&state)?);
+        }
+        assert_eq!(1, db.supervisor.flush_manager.len());
+
+        // With the queue now empty, worker_tick must service the pending flush task
+        // instead of blocking indefinitely in `recv()`.
+        assert!(!worker_tick(&state)?);
+        assert_eq!(0, db.supervisor.flush_manager.len());
+        assert_eq!(0, ks.tree.sealed_memtable_count());
 
         Ok(())
     }
