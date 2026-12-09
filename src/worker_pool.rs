@@ -387,4 +387,28 @@ mod tests {
         assert!(outcome.is_err());
         assert_eq!(counter.load(Relaxed), 0);
     }
+
+    // https://github.com/fjall-rs/fjall/issues/345
+    /// Rotating a memtable must not block when the bounded worker queue is full:
+    /// workers themselves run `inner_rotate_memtable`, so a blocking send would
+    /// deadlock the pool when no worker is free to drain the queue.
+    #[test]
+    fn inner_rotate_memtable_does_not_block_on_full_worker_queue() -> crate::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let db = Database::builder(&folder)
+            .worker_threads_unchecked(0)
+            .open()?;
+
+        let ks = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        ks.insert("a", "b")?;
+
+        while db.worker_pool.sender.try_send(WorkerMessage::Flush).is_ok() {}
+        assert!(db.worker_pool.sender.is_full());
+
+        let rotated = ks.rotate_memtable()?;
+        assert!(rotated);
+        assert_eq!(1, db.supervisor.flush_manager.len());
+
+        Ok(())
+    }
 }
