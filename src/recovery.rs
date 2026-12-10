@@ -3,6 +3,7 @@
 // (found in the LICENSE-* files in the repository)
 
 use crate::{
+    db::Keyspaces,
     file::{KEYSPACES_FOLDER, LSM_CURRENT_VERSION_MARKER},
     journal::{
         batch_reader::JournalBatchReader, manager::EvictionWatermark, reader::JournalReader,
@@ -121,6 +122,31 @@ pub fn recover_keyspaces(db: &Database, meta_keyspace: &MetaKeyspace) -> crate::
     Ok(())
 }
 
+/// Resolves a journal item's keyspace ID to its keyspace, memoized per replay
+///
+/// Resolving an ID is a point read in the meta keyspace, which would otherwise be
+/// done for every journal item. Neither the meta keyspace nor the keyspace map
+/// change during replay, so memoizing (including misses) gives the same result.
+pub fn resolve_keyspace_cached<'a>(
+    cache: &mut HashMap<InternalKeyspaceId, Option<&'a Keyspace>>,
+    db: &Database,
+    keyspaces: &'a Keyspaces,
+    keyspace_id: InternalKeyspaceId,
+) -> crate::Result<Option<&'a Keyspace>> {
+    if let Some(resolved) = cache.get(&keyspace_id) {
+        return Ok(*resolved);
+    }
+
+    let resolved = db
+        .meta_keyspace
+        .resolve_id(keyspace_id)?
+        .and_then(|name| keyspaces.get(&name));
+
+    cache.insert(keyspace_id, resolved);
+
+    Ok(resolved)
+}
+
 #[expect(clippy::too_many_lines)]
 pub fn recover_sealed_memtables(
     db: &Database,
@@ -139,6 +165,7 @@ pub fn recover_sealed_memtables(
     let keyspaces_lock = db.supervisor.keyspaces.read().expect("lock is poisoned");
 
     let mut persisted_seqnos: HashMap<_, _> = HashMap::default();
+    let mut resolved_keyspaces = HashMap::default();
 
     for journal_path in sealed_journal_paths {
         log::debug!("Recovering sealed journal: {}", journal_path.display());
@@ -159,11 +186,13 @@ pub fn recover_sealed_memtables(
                 highest_encountered_keyspace_id =
                     highest_encountered_keyspace_id.max(item.keyspace_id);
 
-                let Some(keyspace_name) = db.meta_keyspace.resolve_id(item.keyspace_id)? else {
-                    continue;
-                };
-
-                let Some(handle) = keyspaces_lock.get(&keyspace_name) else {
+                let Some(handle) = resolve_keyspace_cached(
+                    &mut resolved_keyspaces,
+                    db,
+                    &keyspaces_lock,
+                    item.keyspace_id,
+                )?
+                else {
                     continue;
                 };
 
@@ -206,11 +235,13 @@ pub fn recover_sealed_memtables(
             }
 
             for keyspace_id in &batch.cleared_keyspaces {
-                let Some(keyspace_name) = db.meta_keyspace.resolve_id(*keyspace_id)? else {
-                    continue;
-                };
-
-                let Some(handle) = keyspaces_lock.get(&keyspace_name) else {
+                let Some(handle) = resolve_keyspace_cached(
+                    &mut resolved_keyspaces,
+                    db,
+                    &keyspaces_lock,
+                    *keyspace_id,
+                )?
+                else {
                     continue;
                 };
 
