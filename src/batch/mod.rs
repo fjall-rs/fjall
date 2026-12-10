@@ -110,7 +110,12 @@ impl WriteBatch {
             return Err(crate::Error::Poisoned);
         }
 
-        let batch_seqno = self.db.supervisor.seqno.next();
+        let ticket = self
+            .db
+            .supervisor
+            .snapshot_tracker
+            .begin_write(&self.db.supervisor.seqno);
+        let batch_seqno = ticket.seqno();
 
         journal_writer
             .write_batch(self.data.iter(), self.data.len(), batch_seqno)
@@ -161,7 +166,7 @@ impl WriteBatch {
             keyspaces_with_possible_stall.insert(item.keyspace.clone());
         }
 
-        self.db.supervisor.snapshot_tracker.publish(batch_seqno);
+        ticket.publish();
 
         drop(journal_writer);
 

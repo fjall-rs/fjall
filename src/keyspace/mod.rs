@@ -242,7 +242,11 @@ impl Keyspace {
             return Err(crate::Error::Poisoned);
         }
 
-        let seqno = self.supervisor.seqno.next();
+        let ticket = self
+            .supervisor
+            .snapshot_tracker
+            .begin_write(&self.supervisor.seqno);
+        let seqno = ticket.seqno();
 
         journal_writer
             .write_clear(self.id, seqno)
@@ -266,7 +270,7 @@ impl Keyspace {
             self.is_poisoned.poison();
         })?;
 
-        self.supervisor.snapshot_tracker.publish(seqno);
+        ticket.publish();
 
         Ok(())
     }
@@ -995,7 +999,11 @@ impl Keyspace {
             return Err(crate::Error::Poisoned);
         }
 
-        let seqno = self.supervisor.seqno.next();
+        let ticket = self
+            .supervisor
+            .snapshot_tracker
+            .begin_write(&self.supervisor.seqno);
+        let seqno = ticket.seqno();
 
         journal_writer
             .write_raw(self.id, &key, &value, lsm_tree::ValueType::Value, seqno)
@@ -1014,7 +1022,7 @@ impl Keyspace {
 
         let (item_size, memtable_size) = self.tree.insert(key, value, seqno);
 
-        self.supervisor.snapshot_tracker.publish(seqno);
+        ticket.publish();
 
         drop(journal_writer);
 
@@ -1069,7 +1077,11 @@ impl Keyspace {
             return Err(crate::Error::Poisoned);
         }
 
-        let seqno = self.supervisor.seqno.next();
+        let ticket = self
+            .supervisor
+            .snapshot_tracker
+            .begin_write(&self.supervisor.seqno);
+        let seqno = ticket.seqno();
 
         journal_writer
             .write_raw(self.id, &key, &[], lsm_tree::ValueType::Tombstone, seqno)
@@ -1088,7 +1100,7 @@ impl Keyspace {
 
         let (item_size, memtable_size) = self.tree.remove(key, seqno);
 
-        self.supervisor.snapshot_tracker.publish(seqno);
+        ticket.publish();
 
         drop(journal_writer);
 
@@ -1155,7 +1167,11 @@ impl Keyspace {
             return Err(crate::Error::Poisoned);
         }
 
-        let seqno = self.supervisor.seqno.next();
+        let ticket = self
+            .supervisor
+            .snapshot_tracker
+            .begin_write(&self.supervisor.seqno);
+        let seqno = ticket.seqno();
 
         journal_writer
             .write_raw(
@@ -1182,7 +1198,7 @@ impl Keyspace {
 
         let (item_size, memtable_size) = self.tree.remove_weak(key, seqno);
 
-        self.supervisor.snapshot_tracker.publish(seqno);
+        ticket.publish();
 
         drop(journal_writer);
 

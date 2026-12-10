@@ -9,7 +9,22 @@ use std::sync::{atomic::AtomicU64, Arc, RwLock};
 
 /// Keeps track of open snapshots
 pub struct SnapshotTrackerInner {
+    /// Sequence number of the next snapshot.
+    ///
+    /// This counter is shared with the LSM-trees, which advance it whenever they
+    /// install a new version (flush, compaction, ingestion). It can therefore
+    /// be ahead of the writes that are fully applied: see `unpublished`.
     seqno: SequenceNumberCounter,
+
+    /// Sequence number of the write that is being applied to the memtables, but
+    /// is not published yet.
+    ///
+    /// Writes are serialized by the journal lock, so there is at most one.
+    ///
+    /// A snapshot must not be taken above it: the write's items are inserted one by
+    /// one, so a snapshot that includes its sequence number would see part
+    /// of the write, and would see the rest of it appear later.
+    unpublished: RwLock<Option<SeqNo>>,
 
     gc_lock: RwLock<()>,
 
@@ -39,6 +54,7 @@ impl SnapshotTracker {
             freed_count: AtomicU64::default(),
             lowest_freed_instant: AtomicU64::default(),
             seqno,
+            unpublished: RwLock::default(),
             gc_lock: RwLock::default(),
         }))
     }
@@ -61,6 +77,43 @@ impl SnapshotTracker {
         self.seqno.fetch_max(value);
     }
 
+    /// Returns the sequence number to take a snapshot at: the highest one that
+    /// does not include a write which is not fully applied yet.
+    fn snapshot_instant(&self) -> SeqNo {
+        #[expect(clippy::expect_used)]
+        let unpublished = self.unpublished.read().expect("lock is poisoned");
+
+        // IMPORTANT: Read the counter while holding the lock: a write cannot
+        // begin (and so cannot make the counter overtake its sequence number
+        // before we see it) until we release it
+        let visible = self.seqno.get();
+
+        unpublished.map_or(visible, |seqno| visible.min(seqno))
+    }
+
+    /// Allocates the sequence number of a write.
+    ///
+    /// Snapshots are not taken above it until it is published (or the returned
+    /// ticket is dropped, if the write failed).
+    ///
+    /// The caller must hold the journal lock until the ticket is published,
+    /// so that writes do not overlap.
+    pub fn begin_write<'a>(&'a self, allocator: &SequenceNumberCounter) -> WriteTicket<'a> {
+        #[expect(clippy::expect_used)]
+        let mut unpublished = self.unpublished.write().expect("lock is poisoned");
+
+        let seqno = allocator.next();
+
+        debug_assert!(unpublished.is_none(), "writes should not overlap");
+        *unpublished = Some(seqno);
+
+        WriteTicket {
+            tracker: self,
+            seqno,
+            published: false,
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.data.len()
     }
@@ -73,7 +126,7 @@ impl SnapshotTracker {
         #[expect(clippy::expect_used)]
         let _lock = self.gc_lock.read().expect("lock is poisoned");
 
-        let seqno = self.seqno.get();
+        let seqno = self.snapshot_instant();
 
         self.data
             .entry(seqno)
@@ -139,7 +192,7 @@ impl SnapshotTracker {
 
         if self.data.is_empty() {
             self.lowest_freed_instant.store(
-                self.seqno.get().saturating_sub(1),
+                self.snapshot_instant().saturating_sub(1),
                 std::sync::atomic::Ordering::Release,
             );
         }
@@ -149,7 +202,10 @@ impl SnapshotTracker {
         #[expect(clippy::expect_used)]
         let _lock = self.gc_lock.write().expect("lock is poisoned");
 
-        let seqno_threshold = self.seqno.get();
+        // IMPORTANT: Same instant as new snapshots get, otherwise a snapshot
+        // could be taken below the watermark, and the LSM-tree may have already
+        // dropped the versions it needs
+        let seqno_threshold = self.snapshot_instant();
 
         let mut lowest_retained = 0;
         let mut none_retained = true;
@@ -176,6 +232,48 @@ impl SnapshotTracker {
             lowest_retained.saturating_sub(1),
             std::sync::atomic::Ordering::AcqRel,
         );
+    }
+}
+
+/// A write that has an allocated sequence number, but is not visible to new snapshots yet.
+pub struct WriteTicket<'a> {
+    tracker: &'a SnapshotTracker,
+    seqno: SeqNo,
+    published: bool,
+}
+
+impl WriteTicket<'_> {
+    pub fn seqno(&self) -> SeqNo {
+        self.seqno
+    }
+
+    /// Makes the write visible to new snapshots.
+    ///
+    /// All of its items must be applied.
+    pub fn publish(mut self) {
+        #[expect(clippy::expect_used)]
+        let mut unpublished = self.tracker.unpublished.write().expect("lock is poisoned");
+
+        // IMPORTANT: Publish and unregister in the same critical section, so
+        // that a snapshot sees either the write or neither
+        self.tracker.publish(self.seqno);
+        *unpublished = None;
+
+        self.published = true;
+    }
+}
+
+impl Drop for WriteTicket<'_> {
+    fn drop(&mut self) {
+        if self.published {
+            return;
+        }
+
+        // The write failed before it was applied: it must not hold back snapshots
+        #[expect(clippy::expect_used)]
+        let mut unpublished = self.tracker.unpublished.write().expect("lock is poisoned");
+
+        *unpublished = None;
     }
 }
 
@@ -381,6 +479,75 @@ mod tests {
         let before = map.get();
         map.publish(1);
         assert_eq!(map.get(), before);
+    }
+
+    #[test]
+    fn snapshot_tracker_snapshot_stays_below_unpublished_write() {
+        let allocator = SequenceNumberCounter::default();
+        let visible = SequenceNumberCounter::default();
+        let map = SnapshotTracker::new(visible.clone());
+
+        // A write that is fully applied
+        map.begin_write(&allocator).publish();
+        assert_eq!(1, map.get());
+
+        // A write which is still being applied (sequence number 1)
+        let ticket = map.begin_write(&allocator);
+        assert_eq!(1, ticket.seqno());
+
+        // An LSM-tree installs a new version, e.g. after a flush
+        let flush_seqno = allocator.next();
+        assert_eq!(2, flush_seqno);
+        visible.fetch_max(flush_seqno + 1);
+        assert_eq!(3, map.get());
+
+        // A snapshot sees the first write, but not the one in progress
+        let nonce = map.open();
+        assert_eq!(1, nonce.instant);
+        drop(nonce);
+
+        // Once published, the write is visible
+        ticket.publish();
+
+        let nonce = map.open();
+        assert_eq!(3, nonce.instant);
+    }
+
+    #[test]
+    fn snapshot_tracker_failed_write_does_not_hold_back_snapshots() {
+        let allocator = SequenceNumberCounter::default();
+        let visible = SequenceNumberCounter::default();
+        let map = SnapshotTracker::new(visible.clone());
+
+        let ticket = map.begin_write(&allocator);
+        visible.fetch_max(5);
+
+        assert_eq!(0, map.open().instant);
+
+        // The write failed before it was applied
+        drop(ticket);
+
+        assert_eq!(5, map.open().instant);
+    }
+
+    #[test]
+    fn snapshot_tracker_watermark_stays_below_unpublished_write() {
+        let allocator = SequenceNumberCounter::default();
+        let visible = SequenceNumberCounter::default();
+        let map = SnapshotTracker::new(visible.clone());
+
+        map.begin_write(&allocator).publish();
+
+        let _ticket = map.begin_write(&allocator);
+        visible.fetch_max(5);
+
+        // No snapshot is open. The watermark must not pass the snapshots that
+        // can still be taken, or the LSM-tree could drop versions they need
+        map.gc();
+        assert_eq!(0, map.get_seqno_safe_to_gc());
+
+        map.pullup();
+        assert_eq!(0, map.get_seqno_safe_to_gc());
     }
 
     #[test]
