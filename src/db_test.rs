@@ -1,4 +1,6 @@
-use crate::{AbstractTree, Database, KeyspaceCreateOptions, KvSeparationOptions};
+use crate::{AbstractTree, Database, Keyspace, KeyspaceCreateOptions, KvSeparationOptions};
+use rand::{rngs::StdRng, RngExt, SeedableRng};
+use std::collections::BTreeMap;
 use test_log::test;
 
 #[test_log::test]
@@ -310,6 +312,105 @@ fn delete_keyspace_1() -> crate::Result<()> {
         let db = Database::builder(folder.path()).open()?;
         let b = db.keyspace("b", KeyspaceCreateOptions::default)?;
         assert!(b.is_empty()?, "keyspace b should still be empty");
+    }
+
+    Ok(())
+}
+
+/// Replays journals with writes interleaved across keyspaces, keyspaces created,
+/// cleared and deleted mid-journal, and sealed journals, and checks the recovered
+/// state against a model
+#[test_log::test]
+#[expect(clippy::indexing_slicing)]
+fn recover_interleaved_keyspaces_model() -> crate::Result<()> {
+    let names = ["k0", "k1", "k2", "k3", "k4", "k5"];
+
+    for seed in 0..6 {
+        let folder = tempfile::tempdir()?;
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut model: BTreeMap<&str, BTreeMap<u8, u32>> = BTreeMap::new();
+
+        for _round in 0..3 {
+            {
+                let db = Database::builder(&folder).open()?;
+                let mut handles: BTreeMap<&str, Keyspace> = BTreeMap::new();
+                for name in model.keys() {
+                    handles.insert(name, db.keyspace(name, KeyspaceCreateOptions::default)?);
+                }
+
+                for op in 0..200_u32 {
+                    let name = names[rng.random_range(0..names.len())];
+
+                    match rng.random_range(0..100) {
+                        0..=4 => {
+                            if let Some(handle) = handles.remove(name) {
+                                db.delete_keyspace(handle)?;
+                                model.remove(name);
+                            }
+                        }
+                        5..=6 => {
+                            if let Some(handle) = handles.get(name) {
+                                handle.clear()?;
+                                model.insert(name, BTreeMap::new());
+                            }
+                        }
+                        7..=9 => {
+                            db.supervisor.journal.get_writer()?.rotate()?;
+                        }
+                        10..=29 => {
+                            // One batch spanning several keyspaces
+                            let mut batch = db.batch();
+                            for (name, handle) in &handles {
+                                let key = rng.random_range(0..32_u8);
+                                batch.insert(handle, [key], op.to_be_bytes());
+                                model.entry(name).or_default().insert(key, op);
+                            }
+                            batch.commit()?;
+                        }
+                        _ => {
+                            let handle = if let Some(handle) = handles.get(name) {
+                                handle.clone()
+                            } else {
+                                let handle = db.keyspace(name, KeyspaceCreateOptions::default)?;
+                                handles.insert(name, handle.clone());
+                                model.insert(name, BTreeMap::new());
+                                handle
+                            };
+
+                            let key = rng.random_range(0..32_u8);
+                            if rng.random_bool(0.2) {
+                                handle.remove([key])?;
+                                model.entry(name).or_default().remove(&key);
+                            } else {
+                                handle.insert([key], op.to_be_bytes())?;
+                                model.entry(name).or_default().insert(key, op);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let db = Database::builder(&folder).open()?;
+
+            for name in names {
+                assert_eq!(
+                    model.contains_key(name),
+                    db.keyspace_exists(name),
+                    "seed {seed}: keyspace {name}",
+                );
+            }
+
+            for (name, expected) in &model {
+                let handle = db.keyspace(name, KeyspaceCreateOptions::default)?;
+                let mut actual = BTreeMap::new();
+                for kv in handle.iter() {
+                    let (k, v) = kv.into_inner()?;
+                    #[expect(clippy::unwrap_used)]
+                    actual.insert(k[0], u32::from_be_bytes((*v).try_into().unwrap()));
+                }
+                assert_eq!(expected, &actual, "seed {seed}: keyspace {name}");
+            }
+        }
     }
 
     Ok(())

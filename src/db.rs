@@ -13,7 +13,7 @@ use crate::{
     locked_file::LockedFileGuard,
     meta_keyspace::MetaKeyspace,
     poison::{PoisonDart, PoisonSignal},
-    recovery::{recover_keyspaces, recover_sealed_memtables},
+    recovery::{recover_keyspaces, recover_sealed_memtables, resolve_keyspace_cached},
     snapshot::Snapshot,
     snapshot_tracker::SnapshotTracker,
     stats::Stats,
@@ -715,6 +715,7 @@ impl Database {
                 let reader = db.supervisor.journal.get_reader()?;
 
                 let mut persisted_seqnos: HashMap<_, _> = HashMap::default();
+                let mut resolved_keyspaces = HashMap::default();
 
                 for batch in reader {
                     let batch = batch?;
@@ -723,12 +724,13 @@ impl Database {
                         highest_encountered_keyspace_id =
                             highest_encountered_keyspace_id.max(item.keyspace_id);
 
-                        let Some(keyspace_name) = db.meta_keyspace.resolve_id(item.keyspace_id)?
+                        let Some(keyspace) = resolve_keyspace_cached(
+                            &mut resolved_keyspaces,
+                            &db,
+                            &keyspaces,
+                            item.keyspace_id,
+                        )?
                         else {
-                            continue;
-                        };
-
-                        let Some(keyspace) = keyspaces.get(&keyspace_name) else {
                             continue;
                         };
 
@@ -761,11 +763,13 @@ impl Database {
                     }
 
                     for keyspace_id in &batch.cleared_keyspaces {
-                        let Some(keyspace_name) = db.meta_keyspace.resolve_id(*keyspace_id)? else {
-                            continue;
-                        };
-
-                        let Some(keyspace) = keyspaces.get(&keyspace_name) else {
+                        let Some(keyspace) = resolve_keyspace_cached(
+                            &mut resolved_keyspaces,
+                            &db,
+                            &keyspaces,
+                            *keyspace_id,
+                        )?
+                        else {
                             continue;
                         };
 
