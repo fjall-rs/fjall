@@ -113,6 +113,22 @@ impl From<Tag> for u8 {
     }
 }
 
+/// Reads `len` bytes, allocating only as many as the reader actually yields.
+///
+/// The length comes from the journal itself, so a corrupt length must not make
+/// recovery allocate gigabytes before the read fails: it fails with `UnexpectedEof`
+/// once the file runs out, like any truncated entry.
+fn read_bounded<R: Read>(reader: &mut R, len: usize) -> std::io::Result<Slice> {
+    let mut buf = Vec::new();
+    reader.by_ref().take(len as u64).read_to_end(&mut buf)?;
+
+    if buf.len() != len {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+
+    Ok(Slice::from(buf))
+}
+
 impl Entry {
     #[cfg(test)]
     pub fn encode_into_vec(&self) -> Vec<u8> {
@@ -188,13 +204,19 @@ impl Entry {
                 let value = match compression {
                     CompressionType::None => {
                         debug_assert_eq!(value_len, on_disk_value_len);
-                        Slice::from_reader(reader, on_disk_value_len as usize)?
+                        read_bounded(reader, on_disk_value_len as usize)?
                     }
 
                     #[cfg(feature = "lz4")]
                     CompressionType::Lz4 => {
-                        let compressed_value =
-                            Slice::from_reader(reader, on_disk_value_len as usize)?;
+                        let compressed_value = read_bounded(reader, on_disk_value_len as usize)?;
+
+                        // LZ4 can't expand a block more than 255x: a larger size is corruption,
+                        // and allocating it could exhaust memory.
+                        if value_len as usize > compressed_value.len().saturating_mul(255) {
+                            log::error!("Decompressed size is impossible for its compressed size");
+                            return Err(crate::Error::Decompress(CompressionType::Lz4));
+                        }
 
                         #[warn(unsafe_code)]
                         let mut value = unsafe { Slice::builder_unzeroed(value_len as usize) };
