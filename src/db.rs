@@ -643,12 +643,15 @@ impl Database {
             Manifest::create_new(&config.path)?
         };
 
+        let wal_builder =
+            hwal::Wal::builder().with_preallocation_bytes(config.wal_preallocation_bytes);
+
         let wal = if recover {
             log::info!("Opening WAL at {}", config.path.display());
-            hwal::Wal::builder().open(&config.path)?
+            wal_builder.open(&config.path)?
         } else {
             log::info!("Creating WAL at {}", config.path.display());
-            hwal::Wal::builder().create_new(&config.path)?
+            wal_builder.create_new(&config.path)?
         };
 
         let snapshot_tracker = SnapshotTracker::new(visible_seqno);

@@ -117,6 +117,18 @@ impl<O: Openable> Builder<O> {
         self
     }
 
+    /// Sets the size (in bytes) new WAL fragments are preallocated to.
+    ///
+    /// Can be set to 0 to disable preallocation.
+    ///
+    /// Default = 64 MiB
+    #[doc(hidden)]
+    #[must_use]
+    pub fn wal_preallocation(mut self, bytes: u64) -> Self {
+        self.inner.wal_preallocation_bytes = bytes;
+        self
+    }
+
     /// Sets the value size (in bytes) from which values are compressed in the write-ahead log,
     /// see [`Builder::wal_compression`].
     #[doc(hidden)]

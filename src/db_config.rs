@@ -63,6 +63,15 @@ pub struct Config {
     #[doc(hidden)]
     pub(crate) wal_rotation_threshold: u64,
 
+    /// New WAL fragments are preallocated (file size is set) to this many bytes,
+    /// so syncing small writes does not have to update the file size every time.
+    ///
+    /// 0 = no preallocation
+    ///
+    /// Default = 64 MiB
+    #[doc(hidden)]
+    pub(crate) wal_preallocation_bytes: u64,
+
     /// Write-ahead log value compression
     ///
     /// See `wal_compression_threshold`.
@@ -123,6 +132,7 @@ impl Config {
             disable_write_stalls: false,
             manifest_rotation_threshold: /* 4 MiB */ 4 * 1_024 * 1_024,
             wal_rotation_threshold: /* 64 MiB */ 64 * 1_024 * 1_024,
+            wal_preallocation_bytes: /* 64 MiB */ 64 * 1_024 * 1_024,
 
             #[cfg(not(feature = "lz4_flex_0"))]
             wal_compression_type: CompressionType::None,
