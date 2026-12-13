@@ -113,6 +113,68 @@ impl From<Tag> for u8 {
     }
 }
 
+/// Reads `len` bytes, allocating only as many as the reader actually yields.
+///
+/// The length comes from the journal itself, so a corrupt length must not make
+/// recovery allocate gigabytes before the read fails: it fails with `UnexpectedEof`
+/// once the file runs out, like any truncated entry.
+fn read_bounded<R: Read>(reader: &mut R, len: usize) -> std::io::Result<Slice> {
+    let mut buf = Vec::new();
+    reader.by_ref().take(len as u64).read_to_end(&mut buf)?;
+
+    if buf.len() != len {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+
+    Ok(Slice::from(buf))
+}
+
+/// The length an LZ4 block decodes to, summed from its sequence headers without decoding it.
+///
+/// `None` if the block ends in the middle of a sequence.
+#[cfg(feature = "lz4")]
+fn lz4_decoded_len(block: &[u8]) -> Option<u64> {
+    // A nibble of 15 continues in the following bytes, up to and including the first that isn't 255.
+    fn length(nibble: u8, rest: &mut &[u8]) -> Option<u64> {
+        let mut len = u64::from(nibble);
+
+        if nibble == 15 {
+            loop {
+                let (&byte, tail) = rest.split_first()?;
+                *rest = tail;
+                len += u64::from(byte);
+
+                if byte != 255 {
+                    break;
+                }
+            }
+        }
+
+        Some(len)
+    }
+
+    let mut rest = block;
+    let mut total = 0;
+
+    loop {
+        let (&token, tail) = rest.split_first()?;
+        rest = tail;
+
+        let literals = length(token >> 4, &mut rest)?;
+        rest = rest.get(usize::try_from(literals).ok()?..)?;
+        total += literals;
+
+        // The last sequence has only literals.
+        if rest.is_empty() {
+            return Some(total);
+        }
+
+        // Match offset, then the match length, stored minus the minimum of 4.
+        rest = rest.get(2..)?;
+        total += length(token & 0x0F, &mut rest)? + 4;
+    }
+}
+
 impl Entry {
     #[cfg(test)]
     pub fn encode_into_vec(&self) -> Vec<u8> {
@@ -188,13 +250,18 @@ impl Entry {
                 let value = match compression {
                     CompressionType::None => {
                         debug_assert_eq!(value_len, on_disk_value_len);
-                        Slice::from_reader(reader, on_disk_value_len as usize)?
+                        read_bounded(reader, on_disk_value_len as usize)?
                     }
 
                     #[cfg(feature = "lz4")]
                     CompressionType::Lz4 => {
-                        let compressed_value =
-                            Slice::from_reader(reader, on_disk_value_len as usize)?;
+                        let compressed_value = read_bounded(reader, on_disk_value_len as usize)?;
+
+                        // `value_len` comes from the journal too: allocate it only if it is what the block decodes to.
+                        if lz4_decoded_len(&compressed_value) != Some(u64::from(value_len)) {
+                            log::error!("Decompressed size does not match expected value size");
+                            return Err(crate::Error::Decompress(CompressionType::Lz4));
+                        }
 
                         #[warn(unsafe_code)]
                         let mut value = unsafe { Slice::builder_unzeroed(value_len as usize) };
@@ -302,5 +369,36 @@ mod tests {
                 _ => panic!("should throw InvalidTag"),
             },
         }
+    }
+
+    #[test]
+    #[cfg(feature = "lz4")]
+    fn lz4_decoded_len_is_what_the_block_decodes_to() {
+        // Bytes that don't compress, from a xorshift generator.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let noise: Vec<u8> = std::iter::repeat_with(|| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .take(100_000)
+        .collect();
+
+        for len in (0..600).chain([4_095, 65_535, 65_536, 100_000]) {
+            let zeroes = vec![0; len];
+            let noise = &noise[..len];
+            let mixed = [noise, &zeroes, noise].concat();
+
+            for value in [&zeroes[..], noise, &mixed] {
+                let block = lz4_flex::compress(value);
+                assert_eq!(Some(value.len() as u64), lz4_decoded_len(&block));
+            }
+        }
+
+        assert_eq!(None, lz4_decoded_len(&[]));
+        assert_eq!(None, lz4_decoded_len(&[0xF0, 255])); // ends in a length
+        assert_eq!(None, lz4_decoded_len(&[0x20, 1])); // ends in the literals
+        assert_eq!(None, lz4_decoded_len(&[0x10, 1, 1])); // ends in a match offset
     }
 }
