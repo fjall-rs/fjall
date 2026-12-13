@@ -82,7 +82,7 @@ async fn delete_item(
     let before = std::time::Instant::now();
 
     tokio::task::spawn_blocking(move || {
-        state.tree.remove(key)?;
+        state.tree.remove(key, Buffer)?;
         state.db.persist(DurabilityLevel::SyncAll)
     })
     .await
@@ -113,7 +113,7 @@ async fn insert_item(
     tokio::task::spawn_blocking(move || {
         state
             .tree
-            .insert(key, serde_json::to_string(&body.item).unwrap())?;
+            .insert(key, serde_json::to_string(&body.item).unwrap(), Buffer)?;
 
         state.db.persist(DurabilityLevel::SyncAll)
     })

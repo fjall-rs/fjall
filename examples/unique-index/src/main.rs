@@ -23,7 +23,7 @@ fn maybe_create_item(
 ) -> Result<(), Error> {
     let mut tx = db.write_tx();
 
-    if uniq.contains_key(name)? {
+    if tx.contains_key(uniq, name)? {
         return Err(Error::UniqueConstraintFailed);
     }
 

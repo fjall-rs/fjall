@@ -1,3 +1,4 @@
+use fjall::DurabilityLevel::Buffer;
 use fjall::compaction::filter::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -81,6 +82,7 @@ fn main() -> fjall::Result<()> {
             deprecated_column: "hello".to_string(),
         }))
         .unwrap(),
+        Buffer,
     )?;
     items.insert(
         "b",
@@ -89,6 +91,7 @@ fn main() -> fjall::Result<()> {
             deprecated_column: "hello".to_string(),
         }))
         .unwrap(),
+        Buffer,
     )?;
     items.insert(
         "c",
@@ -97,10 +100,11 @@ fn main() -> fjall::Result<()> {
             deprecated_column: "hello".to_string(),
         }))
         .unwrap(),
+        Buffer,
     )?;
-    items.insert("d", "dsadasdasd")?;
-    items.insert("e", &[255])?;
-    items.rotate_memtable_and_wait()?;
+    items.insert("d", "dsadasdasd", Buffer)?;
+    items.insert("e", &[255], Buffer)?;
+    db.flush_all()?;
 
     items.major_compact()?;
     assert_eq!(

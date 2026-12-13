@@ -13,7 +13,11 @@ fn main() -> fjall::Result<()> {
 
     let counters = db.keyspace("counters", fjall::KeyspaceCreateOptions::default)?;
 
-    counters.insert("c1", 0_u64.to_be_bytes())?;
+    {
+        let mut tx = db.write_tx();
+        tx.insert(&counters, "c1", 0_u64.to_be_bytes());
+        tx.commit(Buffer)?;
+    }
 
     let workers = (0_u8..4)
         .map(|idx| {
@@ -56,7 +60,7 @@ fn main() -> fjall::Result<()> {
         worker.join().unwrap()?;
     }
 
-    assert_eq!(&*counters.get("c1").unwrap().unwrap(), LIMIT.to_be_bytes());
+    assert_eq!(&*db.read_tx().get(&counters, "c1").unwrap().unwrap(), LIMIT.to_be_bytes());
 
     Ok(())
 }
