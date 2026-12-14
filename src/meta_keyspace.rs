@@ -147,12 +147,16 @@ impl MetaKeyspace {
         Ok(())
     }
 
-    pub(crate) fn remove_keyspace(&self, name: &str) -> crate::Result<()> {
+    pub(crate) fn remove_keyspace(&self, handle: &Keyspace) -> crate::Result<()> {
         let mut lock = self.keyspaces.write().expect("lock is poisoned");
 
-        let Some(keyspace) = lock.get(name) else {
+        let Some(keyspace) = lock.get(&handle.name) else {
             return Ok(());
         };
+
+        if !Arc::ptr_eq(&keyspace.0, &handle.0) {
+            return Ok(());
+        }
 
         let seqno = self.seqno_generator.next();
 
@@ -184,7 +188,11 @@ impl MetaKeyspace {
 
         self.visible_seqno.fetch_max(seqno + 1);
 
-        lock.remove(name);
+        handle
+            .is_deleted
+            .store(true, std::sync::atomic::Ordering::Release);
+
+        lock.remove(&handle.name);
 
         self.maintenance()
             .inspect_err(|e| {
@@ -477,6 +485,152 @@ mod tests {
             .keyspace("default", KeyspaceCreateOptions::default)
             .is_ok());
         assert!(keyspace_exists(2)?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn keyspace_delete_stale_handle_does_not_delete_recreated() -> crate::Result<()> {
+        let folder = tempfile::tempdir()?;
+
+        {
+            let db = Database::builder(&folder).open()?;
+            // Keep an unrelated keyspace to ensure deletion removes only the target entry.
+            let _keep = db.keyspace("keep", KeyspaceCreateOptions::default)?;
+            let ks1 = db.keyspace("default", KeyspaceCreateOptions::default)?;
+            let ks1_stale = ks1.clone();
+
+            db.delete_keyspace(ks1)?;
+            assert!(db.keyspace_exists("keep"));
+            db.delete_keyspace(ks1_stale.clone())?;
+
+            let ks2 = db.keyspace("default", KeyspaceCreateOptions::default)?;
+            ks2.insert("alive", "yes")?;
+
+            db.delete_keyspace(ks1_stale.clone())?;
+            assert!(matches!(
+                ks1_stale.insert("k", "nope"),
+                Err(crate::Error::KeyspaceDeleted),
+            ));
+            assert!(db.keyspace_exists("default"));
+            ks2.insert("more", "data")?;
+        }
+
+        {
+            let db = Database::builder(&folder).open()?;
+            assert!(db.keyspace_exists("default"));
+
+            let ks2 = db.keyspace("default", KeyspaceCreateOptions::default)?;
+            assert_eq!(Some(b"yes".into()), ks2.get("alive")?);
+            assert_eq!(Some(b"data".into()), ks2.get("more")?);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn keyspace_delete_ignores_handle_from_other_database() -> crate::Result<()> {
+        let folder1 = tempfile::tempdir()?;
+        let folder2 = tempfile::tempdir()?;
+
+        {
+            let db1 = Database::builder(&folder1).open()?;
+            let db2 = Database::builder(&folder2).open()?;
+
+            // Both databases have a keyspace with the same name and internal ID (1).
+            let ks1 = db1.keyspace("default", KeyspaceCreateOptions::default)?;
+            let ks2 = db2.keyspace("default", KeyspaceCreateOptions::default)?;
+            assert_eq!(ks1.id(), ks2.id());
+
+            // Also test a name that does not exist in db2 at all.
+            let only_in_db1 = db1.keyspace("only_in_db1", KeyspaceCreateOptions::default)?;
+
+            let seqno_before = db2.seqno();
+            db2.delete_keyspace(ks1.clone())?;
+            db2.delete_keyspace(only_in_db1.clone())?;
+            assert_eq!(seqno_before, db2.seqno());
+
+            assert!(db1.keyspace_exists("default"));
+            assert!(db1.keyspace_exists("only_in_db1"));
+            assert!(db2.keyspace_exists("default"));
+
+            ks1.insert("k", "from_db1")?;
+            only_in_db1.insert("k", "only_db1")?;
+            ks2.insert("k", "from_db2")?;
+        }
+
+        {
+            let db1 = Database::builder(&folder1).open()?;
+            let db2 = Database::builder(&folder2).open()?;
+
+            for (db, name, expected) in [
+                (&db1, "default", b"from_db1".as_slice()),
+                (&db1, "only_in_db1", b"only_db1".as_slice()),
+                (&db2, "default", b"from_db2".as_slice()),
+            ] {
+                assert_eq!(
+                    Some(expected.into()),
+                    db.keyspace(name, KeyspaceCreateOptions::default)?
+                        .get("k")?,
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn remove_keyspace_marks_handle_deleted() -> crate::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let db = Database::builder(&folder).open()?;
+        let ks = db.keyspace("default", KeyspaceCreateOptions::default)?;
+
+        db.meta_keyspace.remove_keyspace(&ks)?;
+
+        assert!(!db.keyspace_exists("default"));
+        assert!(matches!(
+            ks.insert("k", "nope"),
+            Err(crate::Error::KeyspaceDeleted),
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn keyspace_delete_metadata_failure_leaves_keyspace_live() -> crate::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let meta_dir = folder.path().join(crate::file::KEYSPACES_FOLDER).join("0");
+        let marker = meta_dir.join(crate::file::LSM_CURRENT_VERSION_MARKER);
+        let marker_backup = meta_dir.join("current.bak");
+
+        {
+            let db = Database::builder(&folder).open()?;
+            let ks = db.keyspace("default", KeyspaceCreateOptions::default)?;
+
+            // Obstruct replacing the meta keyspace's current-version marker so
+            // metadata commit fails with an IO error before replacing it.
+            std::fs::rename(&marker, &marker_backup)?;
+            std::fs::create_dir(&marker)?;
+
+            let res = db.delete_keyspace(ks.clone());
+
+            std::fs::remove_dir(&marker)?;
+            std::fs::rename(&marker_backup, &marker)?;
+
+            assert!(matches!(
+                res,
+                Err(crate::Error::Storage(lsm_tree::Error::Io(_)) | crate::Error::Io(_)),
+            ));
+            assert!(db.keyspace_exists("default"));
+            ks.insert("k", "still_live")?;
+        }
+
+        {
+            let db = Database::builder(&folder).open()?;
+            assert!(db.keyspace_exists("default"));
+            let ks = db.keyspace("default", KeyspaceCreateOptions::default)?;
+            assert_eq!(Some(b"still_live".into()), ks.get("k")?);
+        }
 
         Ok(())
     }

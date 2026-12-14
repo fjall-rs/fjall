@@ -412,18 +412,16 @@ impl Database {
     /// The keyspace folder will not be deleted until all references to it are dropped,
     /// so calling this is safe, even if the keyspace is still accessed in another thread.
     ///
+    /// If `handle` does not refer to a keyspace currently registered in this database
+    /// (for example, it was already deleted or belongs to a different database), this
+    /// is a no-op and returns `Ok(())` without modifying any keyspace or handle.
+    ///
     /// # Errors
     ///
     /// Will return `Err` if an IO error occurs.
     #[expect(clippy::needless_pass_by_value)]
     pub fn delete_keyspace(&self, handle: Keyspace) -> crate::Result<()> {
-        self.meta_keyspace.remove_keyspace(&handle.name)?;
-
-        handle
-            .is_deleted
-            .store(true, std::sync::atomic::Ordering::Release);
-
-        Ok(())
+        self.meta_keyspace.remove_keyspace(&handle)
     }
 
     fn allocate_keyspace_id(&self) -> crate::Result<u64> {
