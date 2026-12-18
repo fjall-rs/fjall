@@ -57,13 +57,67 @@ jobs:
             examples/unique-index -> target
       - name: Build & test examples
         run: node compile_examples.mjs
+  miri:
+    timeout-minutes: 3
+    strategy:
+      matrix:
+        rust_version:
+          - nightly
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ matrix.rust_version }}
+      - name: Set up cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ runner.os }}-cargo
+          workspaces: >
+            . -> target
+      - name: Install Miri
+        run: rustup component add miri
+      - name: Run Miri
+        run: cargo miri test mpsc_queue_
+  loom:
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        rust_version:
+          - stable
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ matrix.rust_version }}
+      - name: Set up cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ runner.os }}-cargo
+          workspaces: >
+            . -> target
+      - name: Run Loom tests
+        run: cargo test loom_ --release --features __internal_loom
+        env:
+          RUSTFLAGS: --cfg loom
   test:
     timeout-minutes: 20
     strategy:
       matrix:
         rust_version:
           - stable
-          - "1.90.0" # MSRV
+          - "1.98.0" # MSRV
         os:
           - ubuntu-latest
           - windows-latest
@@ -99,7 +153,7 @@ jobs:
         env:
           RUST_LOG: trace
       - name: Run tests
-        run: cargo nextest run --features lz4
+        run: cargo nextest run --features lz4_flex_0
       - name: Run doc tests
         run: cargo test --doc
   codecov:
@@ -120,7 +174,7 @@ jobs:
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: taiki-e/install-action@nextest
       - name: Run tests
-        run: cargo llvm-cov --no-report nextest --features lz4
+        run: cargo llvm-cov --no-report nextest --features lz4_flex_0
       - name: Run doc tests
         run: cargo llvm-cov --no-report --doc
       - name: Create code coverage report

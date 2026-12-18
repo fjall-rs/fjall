@@ -8,7 +8,8 @@ use axum::{
     routing::{delete, get, post, put},
     Router,
 };
-use fjall::{Database, Keyspace, PersistMode};
+use fjall::{Database, DurabilityLevel, Keyspace};
+use fjall::DurabilityLevel::Buffer;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -56,8 +57,8 @@ async fn insert_batch(
             }
         }
 
-        batch.commit()?;
-        state.db.persist(PersistMode::SyncAll)
+        batch.commit(Buffer)?;
+        state.db.persist(DurabilityLevel::SyncAll)
     })
     .await
     .unwrap()?;
@@ -81,8 +82,8 @@ async fn delete_item(
     let before = std::time::Instant::now();
 
     tokio::task::spawn_blocking(move || {
-        state.tree.remove(key)?;
-        state.db.persist(PersistMode::SyncAll)
+        state.tree.remove(key, Buffer)?;
+        state.db.persist(DurabilityLevel::SyncAll)
     })
     .await
     .unwrap()?;
@@ -112,9 +113,9 @@ async fn insert_item(
     tokio::task::spawn_blocking(move || {
         state
             .tree
-            .insert(key, serde_json::to_string(&body.item).unwrap())?;
+            .insert(key, serde_json::to_string(&body.item).unwrap(), Buffer)?;
 
-        state.db.persist(PersistMode::SyncAll)
+        state.db.persist(DurabilityLevel::SyncAll)
     })
     .await
     .unwrap()?;

@@ -9,11 +9,11 @@ use crate::{
         RestartIntervalPolicy,
     },
     keyspace::{config::DecodeConfig, InternalKeyspaceId},
-    meta_keyspace::{encode_config_key, MetaKeyspace},
 };
 use byteorder::ReadBytesExt;
+use byteview::{ByteView, StrView};
 use lsm_tree::{
-    compaction::Factory as CompactionFilterFactory, CompressionType, KvPair, KvSeparationOptions,
+    compaction::Factory as CompactionFilterFactory, CompressionType, KvSeparationOptions, UserValue,
 };
 use std::sync::Arc;
 
@@ -70,8 +70,6 @@ pub struct CreateOptions {
     #[doc(hidden)]
     pub index_block_compression_policy: CompressionPolicy,
 
-    pub(crate) manual_journal_persist: bool,
-
     #[doc(hidden)]
     pub compaction_strategy: Arc<dyn lsm_tree::compaction::CompactionStrategy + Send + Sync>,
 
@@ -83,11 +81,7 @@ pub struct CreateOptions {
 
 impl Default for CreateOptions {
     fn default() -> Self {
-        let default_tree_config = lsm_tree::Config::default();
-
         Self {
-            manual_journal_persist: false,
-
             max_memtable_size: /* 64 MiB */ 64 * 1_024 * 1_024,
 
             data_block_hash_ratio_policy: HashRatioPolicy::all(0.0),
@@ -110,12 +104,12 @@ impl Default for CreateOptions {
                 FilterPolicyEntry::Bloom(BloomConstructionPolicy::BitsPerKey(10.0)),
             ]),
 
-            level_count: default_tree_config.level_count,
+            level_count: lsm_tree::DEFAULT_LEVEL_COUNT,
 
-            #[cfg(feature = "lz4")]
+            #[cfg(feature = "lz4_flex_0")]
             data_block_compression_policy: CompressionPolicy::new([CompressionType::None, CompressionType::None, CompressionType::Lz4]),
 
-            #[cfg(not(feature = "lz4"))]
+            #[cfg(not(feature = "lz4_flex_0"))]
             data_block_compression_policy: CompressionPolicy::new(&[CompressionType::None]),
 
             index_block_compression_policy: CompressionPolicy::all(CompressionType::None),
@@ -131,11 +125,17 @@ impl Default for CreateOptions {
     }
 }
 
+/*
 macro_rules! policy {
     ($keyspace_id:expr, $name:expr, $field:expr) => {{
         let key = encode_config_key($keyspace_id, $name);
         (key.into(), $field.encode())
     }};
+}
+ */
+
+pub trait ConfigProvider {
+    fn get_kv_for_config(&self, config_name: &str) -> crate::Result<Option<UserValue>>;
 }
 
 impl CreateOptions {
@@ -149,75 +149,72 @@ impl CreateOptions {
     }
 
     #[expect(clippy::expect_used, clippy::too_many_lines)]
-    pub(crate) fn from_kvs(
-        keyspace_id: InternalKeyspaceId,
-        meta_keyspace: &MetaKeyspace,
-    ) -> crate::Result<Self> {
-        let blob = meta_keyspace.get_kv_for_config(keyspace_id, "blob")?;
+    pub(crate) fn from_kvs(config_provider: &impl ConfigProvider) -> crate::Result<Self> {
+        let blob = config_provider.get_kv_for_config("blob")?;
 
-        let data_block_compression_policy = meta_keyspace
-            .get_kv_for_config(keyspace_id, "data_block_compression_policy")?
+        let data_block_compression_policy = config_provider
+            .get_kv_for_config("data_block_compression_policy")?
             .expect("should exist");
         let data_block_compression_policy =
             CompressionPolicy::decode(&data_block_compression_policy)?;
 
-        let index_block_compression_policy = meta_keyspace
-            .get_kv_for_config(keyspace_id, "index_block_compression_policy")?
+        let index_block_compression_policy = config_provider
+            .get_kv_for_config("index_block_compression_policy")?
             .expect("should exist");
         let index_block_compression_policy =
             CompressionPolicy::decode(&index_block_compression_policy)?;
 
-        let data_block_size_policy = meta_keyspace
-            .get_kv_for_config(keyspace_id, "data_block_size_policy")?
+        let data_block_size_policy = config_provider
+            .get_kv_for_config("data_block_size_policy")?
             .expect("should exist");
         let data_block_size_policy = BlockSizePolicy::decode(&data_block_size_policy)?;
 
-        let filter_block_partitioning_policy = meta_keyspace
-            .get_kv_for_config(keyspace_id, "filter_block_partitioning_policy")?
+        let filter_block_partitioning_policy = config_provider
+            .get_kv_for_config("filter_block_partitioning_policy")?
             .expect("should exist");
         let filter_block_partitioning_policy =
             PinningPolicy::decode(&filter_block_partitioning_policy)?;
 
-        let index_block_partitioning_policy = meta_keyspace
-            .get_kv_for_config(keyspace_id, "index_block_partitioning_policy")?
+        let index_block_partitioning_policy = config_provider
+            .get_kv_for_config("index_block_partitioning_policy")?
             .expect("should exist");
         let index_block_partitioning_policy =
             PinningPolicy::decode(&index_block_partitioning_policy)?;
 
-        let filter_block_pinning_policy = meta_keyspace
-            .get_kv_for_config(keyspace_id, "filter_block_pinning_policy")?
+        let filter_block_pinning_policy = config_provider
+            .get_kv_for_config("filter_block_pinning_policy")?
             .expect("should exist");
         let filter_block_pinning_policy = PinningPolicy::decode(&filter_block_pinning_policy)?;
 
-        let index_block_pinning_policy = meta_keyspace
-            .get_kv_for_config(keyspace_id, "index_block_pinning_policy")?
+        let index_block_pinning_policy = config_provider
+            .get_kv_for_config("index_block_pinning_policy")?
             .expect("should exist");
         let index_block_pinning_policy = PinningPolicy::decode(&index_block_pinning_policy)?;
 
-        let data_block_restart_interval_policy = meta_keyspace
-            .get_kv_for_config(keyspace_id, "data_block_restart_interval_policy")?
+        let data_block_restart_interval_policy = config_provider
+            .get_kv_for_config("data_block_restart_interval_policy")?
             .expect("should exist");
         let data_block_restart_interval_policy =
             RestartIntervalPolicy::decode(&data_block_restart_interval_policy)?;
 
-        let index_block_restart_interval_policy = meta_keyspace
-            .get_kv_for_config(keyspace_id, "index_block_restart_interval_policy")?
+        let index_block_restart_interval_policy = config_provider
+            .get_kv_for_config("index_block_restart_interval_policy")?
             .expect("should exist");
         let index_block_restart_interval_policy =
             RestartIntervalPolicy::decode(&index_block_restart_interval_policy)?;
 
-        let data_block_hash_ratio_policy = meta_keyspace
-            .get_kv_for_config(keyspace_id, "data_block_hash_ratio_policy")?
+        let data_block_hash_ratio_policy = config_provider
+            .get_kv_for_config("data_block_hash_ratio_policy")?
             .expect("should exist");
         let data_block_hash_ratio_policy = HashRatioPolicy::decode(&data_block_hash_ratio_policy)?;
 
-        let expect_point_read_hits = meta_keyspace
-            .get_kv_for_config(keyspace_id, "expect_point_read_hits")?
+        let expect_point_read_hits = config_provider
+            .get_kv_for_config("expect_point_read_hits")?
             .expect("should exist");
         let expect_point_read_hits = expect_point_read_hits == [1];
 
-        let filter_policy = meta_keyspace
-            .get_kv_for_config(keyspace_id, "filter_policy")?
+        let filter_policy = config_provider
+            .get_kv_for_config("filter_policy")?
             .expect("should exist");
         let filter_policy = FilterPolicy::decode(&filter_policy)?;
 
@@ -225,28 +222,28 @@ impl CreateOptions {
             use byteorder::LE;
             use lsm_tree::coding::Decode;
 
-            let blob_age_cutoff = meta_keyspace
-                .get_kv_for_config(keyspace_id, "blob_age_cutoff")?
+            let blob_age_cutoff = config_provider
+                .get_kv_for_config("blob_age_cutoff")?
                 .expect("blob_age_cutoff should be defined");
             let blob_age_cutoff = (&mut &blob_age_cutoff[..]).read_f32::<LE>()?;
 
-            let blob_compression = meta_keyspace
-                .get_kv_for_config(keyspace_id, "blob_compression")?
+            let blob_compression = config_provider
+                .get_kv_for_config("blob_compression")?
                 .expect("blob_compression should be defined");
             let blob_compression = CompressionType::decode_from(&mut &blob_compression[..])?;
 
-            let file_target_size = meta_keyspace
-                .get_kv_for_config(keyspace_id, "blob_file_target_size")?
+            let file_target_size = config_provider
+                .get_kv_for_config("blob_file_target_size")?
                 .expect("blob_file_target_size should be defined");
             let file_target_size = (&mut &file_target_size[..]).read_u64::<LE>()?;
 
-            let separation_threshold = meta_keyspace
-                .get_kv_for_config(keyspace_id, "blob_separation_threshold")?
+            let separation_threshold = config_provider
+                .get_kv_for_config("blob_separation_threshold")?
                 .expect("blob_separation_threshold should be defined");
             let separation_threshold = (&mut &separation_threshold[..]).read_u32::<LE>()?;
 
-            let staleness_threshold = meta_keyspace
-                .get_kv_for_config(keyspace_id, "blob_staleness_threshold")?
+            let staleness_threshold = config_provider
+                .get_kv_for_config("blob_staleness_threshold")?
                 .expect("blob_staleness_threshold should be defined");
             let staleness_threshold = (&mut &staleness_threshold[..]).read_f32::<LE>()?;
 
@@ -260,8 +257,8 @@ impl CreateOptions {
             )
         });
 
-        let compaction_strategy_name = meta_keyspace
-            .get_kv_for_config(keyspace_id, "compaction_strategy")?
+        let compaction_strategy_name = config_provider
+            .get_kv_for_config("compaction_strategy")?
             .expect("compaction_strategy should be defined");
 
         let compaction_strategy_name = std::str::from_utf8(&compaction_strategy_name)
@@ -271,18 +268,18 @@ impl CreateOptions {
             lsm_tree::compaction::LEVELED_COMPACTION_NAME => {
                 use byteorder::LE;
 
-                let l0_threshold = meta_keyspace
-                    .get_kv_for_config(keyspace_id, "leveled_l0_threshold")?
+                let l0_threshold = config_provider
+                    .get_kv_for_config("leveled_l0_threshold")?
                     .expect("leveled_l0_threshold should be defined");
                 let l0_threshold = (&mut &l0_threshold[..]).read_u8()?;
 
-                let target_size = meta_keyspace
-                    .get_kv_for_config(keyspace_id, "leveled_target_size")?
+                let target_size = config_provider
+                    .get_kv_for_config("leveled_target_size")?
                     .expect("leveled_target_size should be defined");
                 let target_size = (&mut &target_size[..]).read_u64::<LE>()?;
 
-                let level_ratio_policy_bytes = meta_keyspace
-                    .get_kv_for_config(keyspace_id, "leveled_level_ratio_policy")?
+                let level_ratio_policy_bytes = config_provider
+                    .get_kv_for_config("leveled_level_ratio_policy")?
                     .expect("leveled_level_ratio_policy should be defined");
                 let level_ratio_policy_bytes = &mut &level_ratio_policy_bytes[..];
 
@@ -304,41 +301,36 @@ impl CreateOptions {
             lsm_tree::compaction::FIFO_COMPACTION_NAME => {
                 use byteorder::LE;
 
-                let fifo_limit = meta_keyspace
-                    .get_kv_for_config(keyspace_id, "fifo_limit")?
+                let fifo_limit = config_provider
+                    .get_kv_for_config("fifo_limit")?
                     .expect("fifo_limit should be defined");
                 let fifo_limit = (&mut &fifo_limit[..]).read_u64::<LE>()?;
 
-                let has_ttl = meta_keyspace
-                    .get_kv_for_config(keyspace_id, "fifo_ttl")?
+                let has_ttl = config_provider
+                    .get_kv_for_config("fifo_ttl")?
                     .expect("fifo_ttl should be defined")
                     == [1];
 
-                let ttl_seconds = if has_ttl {
-                    let fifo_ttl_seconds = meta_keyspace
-                        .get_kv_for_config(keyspace_id, "fifo_ttl_seconds")?
+                let mut fifo = crate::compaction::Fifo::new(fifo_limit);
+
+                if has_ttl {
+                    let fifo_ttl_seconds = config_provider
+                        .get_kv_for_config("fifo_ttl_seconds")?
                         .expect("fifo_ttl_seconds should be defined");
                     let fifo_ttl_seconds = (&mut &fifo_ttl_seconds[..]).read_u64::<LE>()?;
 
-                    Some(fifo_ttl_seconds)
-                } else {
-                    None
-                };
+                    fifo = fifo.with_ttl(fifo_ttl_seconds);
+                }
 
-                Arc::new(crate::compaction::Fifo::new(fifo_limit, ttl_seconds))
+                Arc::new(fifo)
             }
             name => {
                 panic!("Invalid/unsupported compaction strategy: {name:?}");
             }
         };
 
-        let manual_journal_persist = meta_keyspace
-            .get_kv_for_config(keyspace_id, "manual_journal_persist")?
-            .expect("should exist")
-            == [1];
-
-        let max_memtable_size = meta_keyspace
-            .get_kv_for_config(keyspace_id, "max_memtable_size")?
+        let max_memtable_size = config_provider
+            .get_kv_for_config("max_memtable_size")?
             .expect("should exist");
         let max_memtable_size = (&mut &max_memtable_size[..]).read_u64::<byteorder::LE>()?;
 
@@ -364,8 +356,6 @@ impl CreateOptions {
 
             level_count: 7, // Levels are currently hard coded to 7
 
-            manual_journal_persist,
-
             max_memtable_size,
 
             compaction_strategy,
@@ -376,94 +366,63 @@ impl CreateOptions {
         })
     }
 
-    #[expect(clippy::too_many_lines)]
-    pub(crate) fn encode_kvs(&self, keyspace_id: InternalKeyspaceId) -> Vec<KvPair> {
+    pub(crate) fn encode_kvs(&self, _keyspace_id: InternalKeyspaceId) -> Vec<(StrView, ByteView)> {
         use crate::keyspace::config::EncodeConfig;
 
+        fn encode(name: &str, value: impl AsRef<[u8]>) -> (StrView, ByteView) {
+            (name.into(), ByteView::new(value.as_ref()))
+        }
+
         let mut kvs = vec![
-            {
-                let key = encode_config_key(keyspace_id, "compaction_strategy");
-                (key, self.compaction_strategy.get_name().into())
-            },
-            policy!(
-                keyspace_id,
+            encode("compaction_strategy", self.compaction_strategy.get_name()),
+            encode(
                 "data_block_compression_policy",
-                self.data_block_compression_policy
+                self.data_block_compression_policy.encode(),
             ),
-            policy!(
-                keyspace_id,
+            encode(
                 "data_block_hash_ratio_policy",
-                self.data_block_hash_ratio_policy
+                self.data_block_hash_ratio_policy.encode(),
             ),
-            policy!(
-                keyspace_id,
+            encode(
                 "data_block_restart_interval_policy",
-                self.data_block_restart_interval_policy
+                self.data_block_restart_interval_policy.encode(),
             ),
-            policy!(
-                keyspace_id,
+            encode(
                 "data_block_size_policy",
-                self.data_block_size_policy
+                self.data_block_size_policy.encode(),
             ),
-            {
-                let key = encode_config_key(keyspace_id, "expect_point_read_hits");
-
-                let value = (if self.expect_point_read_hits {
-                    [1u8]
-                } else {
-                    [0u8]
-                })
-                .into();
-
-                (key, value)
-            },
-            policy!(
-                keyspace_id,
+            encode(
+                "expect_point_read_hits",
+                [u8::from(self.expect_point_read_hits)],
+            ),
+            encode(
                 "filter_block_partitioning_policy",
-                self.filter_block_partitioning_policy
+                self.filter_block_partitioning_policy.encode(),
             ),
-            policy!(
-                keyspace_id,
+            encode(
                 "filter_block_pinning_policy",
-                self.filter_block_pinning_policy
+                self.filter_block_pinning_policy.encode(),
             ),
-            policy!(keyspace_id, "filter_policy", self.filter_policy),
-            policy!(
-                keyspace_id,
+            encode("filter_policy", self.filter_policy.encode()),
+            encode(
                 "index_block_compression_policy",
-                self.index_block_compression_policy
+                self.index_block_compression_policy.encode(),
             ),
-            policy!(
-                keyspace_id,
+            encode(
                 "index_block_partitioning_policy",
-                self.index_block_partitioning_policy
+                self.index_block_partitioning_policy.encode(),
             ),
-            policy!(
-                keyspace_id,
+            encode(
                 "index_block_pinning_policy",
-                self.index_block_pinning_policy
+                self.index_block_pinning_policy.encode(),
             ),
-            policy!(
-                keyspace_id,
+            encode(
                 "index_block_restart_interval_policy",
-                self.index_block_restart_interval_policy
+                self.index_block_restart_interval_policy.encode(),
             ),
-            {
-                let key = encode_config_key(keyspace_id, "level_count");
-                (key, [self.level_count].into())
-            },
-            {
-                let key = encode_config_key(keyspace_id, "manual_journal_persist");
-                (key, [u8::from(self.manual_journal_persist)].into())
-            },
-            {
-                let key = encode_config_key(keyspace_id, "max_memtable_size");
-                (key, self.max_memtable_size.to_le_bytes().into())
-            },
-            {
-                let key = encode_config_key(keyspace_id, "version");
-                (key, [3u8].into())
-            },
+            encode("level_count", [self.level_count]),
+            encode("max_memtable_size", self.max_memtable_size.to_le_bytes()),
+            encode("version", [3u8]),
         ];
 
         match self.compaction_strategy.get_name() {
@@ -473,12 +432,10 @@ impl CreateOptions {
                         .get_config()
                         .into_iter()
                         .map(|(k, v)| {
-                            // TODO: this is a bit stupid right now because we depend on behaviour in lsm-tree
-                            // we should probably make lsm-tree just return a String for the key
-                            let k = std::str::from_utf8(&k)
-                                .expect("compaction strategy should return UTF-8 key");
-
-                            (encode_config_key(keyspace_id, k), v)
+                            let Ok(k) = std::str::from_utf8(k.as_ref()) else {
+                                unreachable!("compaction strategy should return UTF-8 key");
+                            };
+                            encode(k, v)
                         }),
                 );
             }
@@ -489,32 +446,24 @@ impl CreateOptions {
 
         if let Some(blob_opts) = &self.kv_separation_opts {
             kvs.extend([
-                {
-                    let key = encode_config_key(keyspace_id, "blob");
-                    (key, [1u8].into())
-                },
-                {
-                    let key = encode_config_key(keyspace_id, "blob_age_cutoff");
-                    (key, blob_opts.age_cutoff.to_le_bytes().into())
-                },
-                {
+                encode("blob", [1u8]),
+                encode("blob_age_cutoff", blob_opts.age_cutoff.to_le_bytes()),
+                encode("blob_compression", {
                     use lsm_tree::coding::Encode;
-
-                    let key = encode_config_key(keyspace_id, "blob_compression");
-                    (key, blob_opts.compression.encode_into_vec().into())
-                },
-                {
-                    let key = encode_config_key(keyspace_id, "blob_file_target_size");
-                    (key, blob_opts.file_target_size.to_le_bytes().into())
-                },
-                {
-                    let key = encode_config_key(keyspace_id, "blob_separation_threshold");
-                    (key, blob_opts.separation_threshold.to_le_bytes().into())
-                },
-                {
-                    let key = encode_config_key(keyspace_id, "blob_staleness_threshold");
-                    (key, blob_opts.staleness_threshold.to_le_bytes().into())
-                },
+                    blob_opts.compression.encode_into_vec()
+                }),
+                encode(
+                    "blob_file_target_size",
+                    blob_opts.file_target_size.to_le_bytes(),
+                ),
+                encode(
+                    "blob_separation_threshold",
+                    blob_opts.separation_threshold.to_le_bytes(),
+                ),
+                encode(
+                    "blob_staleness_threshold",
+                    blob_opts.staleness_threshold.to_le_bytes(),
+                ),
             ]);
         }
 
@@ -644,17 +593,6 @@ impl CreateOptions {
         self
     }
 
-    /// If `false`, writes will flush data to the operating system.
-    ///
-    /// Default = false
-    ///
-    /// Set to `true` to handle persistence manually, e.g. manually using `PersistMode::SyncData`.
-    #[must_use]
-    pub fn manual_journal_persist(mut self, flag: bool) -> Self {
-        self.manual_journal_persist = flag;
-        self
-    }
-
     /// Sets the maximum memtable size.
     ///
     /// Default = 64 MiB
@@ -696,8 +634,46 @@ mod tests {
     use super::*;
     use test_log::test;
 
+    /// Manifest snapshots re-encode the configuration from memory (`encode_kvs` of the options
+    /// decoded with `from_kvs`), so the round-trip must be exact
     #[test]
-    #[cfg(not(feature = "lz4"))]
+    fn keyspace_opts_kvs_roundtrip() -> crate::Result<()> {
+        let variants = [
+            CreateOptions::default(),
+            CreateOptions::default()
+                .with_kv_separation(Some(KvSeparationOptions::default().separation_threshold(1))),
+            CreateOptions::default().compaction_strategy(Arc::new(
+                crate::compaction::Leveled::default().with_l0_threshold(2),
+            )),
+            CreateOptions::default()
+                .compaction_strategy(Arc::new(crate::compaction::Fifo::new(1_000_000))),
+            CreateOptions::default()
+                .data_block_compression_policy(CompressionPolicy::disabled())
+                .max_memtable_size(1_234),
+        ];
+
+        for (idx, opts) in variants.into_iter().enumerate() {
+            let kvs = opts.encode_kvs(0);
+
+            let info = crate::recovery::KeyspaceInfo {
+                id: 0,
+                name: "test".into(),
+                config: kvs
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_vec()))
+                    .collect(),
+            };
+
+            let decoded = CreateOptions::from_kvs(&&info)?;
+
+            assert_eq!(kvs, decoded.encode_kvs(0), "variant #{idx}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(not(feature = "lz4_flex_0"))]
     fn keyspace_opts_compression_none() {
         let mut c = CreateOptions::default();
         assert_eq!(
@@ -725,7 +701,7 @@ mod tests {
 
     #[test]
     #[expect(clippy::unwrap_used)]
-    #[cfg(feature = "lz4")]
+    #[cfg(feature = "lz4_flex_0")]
     fn keyspace_opts_compression_default() {
         use CompressionType::{Lz4, None as Uncompressed};
 

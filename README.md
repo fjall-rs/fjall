@@ -12,7 +12,7 @@
   <a href="https://crates.io/crates/fjall">
     <img src="https://img.shields.io/crates/v/fjall?color=blue" alt="Crates.io" />
   </a>
-  <img src="https://img.shields.io/badge/MSRV-1.90.0-blue" alt="MSRV" />
+  <img src="https://img.shields.io/badge/MSRV-1.98.0-blue" alt="MSRV" />
   <a href="https://deps.rs/repo/github/fjall-rs/fjall">
     <img src="https://deps.rs/repo/github/fjall-rs/fjall/status.svg" alt="dependency status" />
   </a>
@@ -40,6 +40,7 @@ It features:
 - Key-value separation for large blob use cases (optional)
 - Custom compaction filters to run custom logic during compactions (optional)
 - Automatic background maintenance
+- Incremental backups
 
 It is not:
 
@@ -71,7 +72,7 @@ cargo add fjall
 ```
 
 ```rust
-use fjall::{Database, KeyspaceCreateOptions, PersistMode};
+use fjall::{Database, KeyspaceCreateOptions, DurabilityLevel};
 
 fn main() -> fjall::Result<()> {
     // A database may contain multiple keyspaces
@@ -83,13 +84,13 @@ fn main() -> fjall::Result<()> {
     let items = db.keyspace("my_items", KeyspaceCreateOptions::default)?;
 
     // Write some data
-    items.insert("a", "hello")?;
+    items.insert("a", "hello", DurabilityLevel::Buffer)?;
 
     // And retrieve it
     let bytes = items.get("a")?;
 
     // Or remove it again
-    items.remove("a")?;
+    items.remove("a", DurabilityLevel::Buffer)?;
 
     // Search by prefix
     for kv in items.prefix("prefix") {
@@ -106,9 +107,9 @@ fn main() -> fjall::Result<()> {
         // ...
     }
 
-    // Sync the journal to disk to make sure data is definitely durable
-    // When the database is dropped, it will try to persist with `PersistMode::SyncAll` automatically
-    db.persist(PersistMode::SyncAll)
+    // Sync the write-ahead log to disk to make sure data is definitely durable
+    // When the database is dropped, it will try to persist with `DurabilityLevel::SyncAll` automatically
+    db.persist(DurabilityLevel::SyncAll)
 }
 ```
 
@@ -120,10 +121,10 @@ fn main() -> fjall::Result<()> {
 
 To support different kinds of workloads, Fjall is agnostic about the type of durability
 your application needs.
-After writing data (`insert`, `remove` or committing a write batch/transaction), you can choose to call [`Database::persist`](https://docs.rs/fjall/latest/fjall/struct.Database.html#method.persist) which takes a [`PersistMode`](https://docs.rs/fjall/latest/fjall/enum.PersistMode.html) parameter.
+After writing data (`insert`, `remove` or committing a write batch/transaction), you can choose to call [`Database::persist`](https://docs.rs/fjall/latest/fjall/struct.Database.html#method.persist) which takes a [`DurabilityLevel`](https://docs.rs/fjall/latest/fjall/enum.DurabilityLevel.html) parameter.
 By default, any operation will flush to OS buffers, but **not** to disk.
 This matches RocksDB's default durability.
-Also, when dropped, the database will try to persist the journal *to disk* synchronously.
+Also, when dropped, the database will try to persist the write-ahead log *to disk* synchronously.
 
 ## Multithreading, Async and Multiprocess
 
@@ -174,9 +175,9 @@ This is trivially serializable because it _literally_ serializes write transacti
 
 ## Feature flags
 
-### lz4
+### lz4_flex_0
 
-Allows using `LZ4` compression, powered by [`lz4_flex`](https://github.com/PSeitz/lz4_flex).
+Allows using `LZ4` compression, powered by [`lz4_flex`](https://github.com/PSeitz/lz4_flex) 0.x.
 
 *Enabled by default.*
 

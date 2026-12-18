@@ -1,4 +1,5 @@
 use fjall::{Readable, SingleWriterTxDatabase, SingleWriterTxKeyspace};
+use fjall::DurabilityLevel::Buffer;
 use std::path::Path;
 
 #[derive(Debug)]
@@ -22,14 +23,14 @@ fn maybe_create_item(
 ) -> Result<(), Error> {
     let mut tx = db.write_tx();
 
-    if uniq.contains_key(name)? {
+    if tx.contains_key(uniq, name)? {
         return Err(Error::UniqueConstraintFailed);
     }
 
     tx.insert(items, id, name);
     tx.insert(uniq, name, id);
 
-    tx.commit()?;
+    tx.commit(Buffer)?;
 
     Ok(())
 }

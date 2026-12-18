@@ -1,4 +1,4 @@
-use crate::{AbstractTree, Database, KeyspaceCreateOptions, KvSeparationOptions};
+use crate::{Database, DurabilityLevel::Buffer, KeyspaceCreateOptions};
 use test_log::test;
 
 #[test_log::test]
@@ -9,21 +9,26 @@ fn clear_recover_sealed() -> crate::Result<()> {
 
     {
         let db = Database::builder(&folder).open()?;
+        assert_eq!(1, db.stats().wal_count());
 
         let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
         assert!(tree.is_empty()?);
 
-        tree.insert("a", "a")?;
+        tree.insert("a", "a", crate::DurabilityLevel::Buffer)?;
         assert!(tree.contains_key("a")?);
 
         tree.clear()?;
         assert!(tree.is_empty()?);
 
-        tree.rotate_memtable_and_wait()?;
+        tree.flush(true)?;
         assert!(tree.is_empty()?);
-        db.supervisor.journal.get_writer()?.rotate()?;
 
-        tree.insert("b", "a")?;
+        db.rotate_wal()?;
+
+        // NOTE: The recovery below replays items from two WAL fragments
+        assert_eq!(2, db.stats().wal_count());
+
+        tree.insert("b", "a", crate::DurabilityLevel::Buffer)?;
         assert!(tree.contains_key("b")?);
     }
 
@@ -39,10 +44,12 @@ fn clear_recover_sealed() -> crate::Result<()> {
     Ok(())
 }
 
-// TODO: investigate: flaky on macOS???
+/// Every database and keyspace is dropped once its last handle is gone
+/// (e.g. no reference cycles between database, keyspaces and workers).
+///
+/// NOTE: The drop counter is global, so whitebox tests need `--test-threads=1`
 #[cfg(feature = "__internal_whitebox")]
 #[test]
-#[ignore = "restore"]
 fn whitebox_db_drop() -> crate::Result<()> {
     use crate::Database;
 
@@ -51,7 +58,7 @@ fn whitebox_db_drop() -> crate::Result<()> {
 
         assert_eq!(0, crate::drop::load_drop_counter());
         let db = Database::builder(&folder).open()?;
-        assert_eq!(5, crate::drop::load_drop_counter());
+        assert_eq!(1, crate::drop::load_drop_counter());
 
         drop(db);
         assert_eq!(0, crate::drop::load_drop_counter());
@@ -62,12 +69,15 @@ fn whitebox_db_drop() -> crate::Result<()> {
 
         assert_eq!(0, crate::drop::load_drop_counter());
         let db = Database::builder(&folder).open()?;
-        assert_eq!(5, crate::drop::load_drop_counter());
+        assert_eq!(1, crate::drop::load_drop_counter());
 
         let tree = db.keyspace("default", Default::default)?;
-        assert_eq!(6, crate::drop::load_drop_counter());
+        assert_eq!(2, crate::drop::load_drop_counter());
 
+        // NOTE: The database still holds the keyspace
         drop(tree);
+        assert_eq!(2, crate::drop::load_drop_counter());
+
         drop(db);
         assert_eq!(0, crate::drop::load_drop_counter());
     }
@@ -77,13 +87,31 @@ fn whitebox_db_drop() -> crate::Result<()> {
 
         assert_eq!(0, crate::drop::load_drop_counter());
         let db = Database::builder(&folder).open()?;
-        assert_eq!(5, crate::drop::load_drop_counter());
+        assert_eq!(1, crate::drop::load_drop_counter());
+
+        let tree = db.keyspace("default", Default::default)?;
+        assert_eq!(2, crate::drop::load_drop_counter());
+
+        // NOTE: A keyspace handle keeps its keyspace alive, but not the database
+        drop(db);
+        assert_eq!(1, crate::drop::load_drop_counter());
+
+        drop(tree);
+        assert_eq!(0, crate::drop::load_drop_counter());
+    }
+
+    {
+        let folder = tempfile::tempdir()?;
+
+        assert_eq!(0, crate::drop::load_drop_counter());
+        let db = Database::builder(&folder).open()?;
+        assert_eq!(1, crate::drop::load_drop_counter());
 
         let _tree = db.keyspace("default", Default::default)?;
-        assert_eq!(6, crate::drop::load_drop_counter());
+        assert_eq!(2, crate::drop::load_drop_counter());
 
         let _tree2 = db.keyspace("different", Default::default)?;
-        assert_eq!(7, crate::drop::load_drop_counter());
+        assert_eq!(3, crate::drop::load_drop_counter());
     }
 
     assert_eq!(0, crate::drop::load_drop_counter());
@@ -91,11 +119,11 @@ fn whitebox_db_drop() -> crate::Result<()> {
     Ok(())
 }
 
+/// Like [`whitebox_db_drop`], but with data, a flush, and recovered keyspaces.
 #[cfg(feature = "__internal_whitebox")]
 #[test]
-#[ignore = "restore"]
 fn whitebox_db_drop_2() -> crate::Result<()> {
-    use crate::{Database, KeyspaceCreateOptions};
+    use crate::{Database, DurabilityLevel, KeyspaceCreateOptions};
 
     let folder = tempfile::tempdir()?;
 
@@ -104,11 +132,26 @@ fn whitebox_db_drop_2() -> crate::Result<()> {
 
         let tree = db.keyspace("tree", KeyspaceCreateOptions::default)?;
         let tree2 = db.keyspace("tree1", KeyspaceCreateOptions::default)?;
+        assert_eq!(3, crate::drop::load_drop_counter());
 
-        tree.insert("a", "a")?;
-        tree2.insert("b", "b")?;
+        tree.insert("a", "a", DurabilityLevel::Buffer)?;
+        tree2.insert("b", "b", DurabilityLevel::Buffer)?;
 
-        tree.rotate_memtable_and_wait()?;
+        tree.flush(true)?;
+    }
+
+    assert_eq!(0, crate::drop::load_drop_counter());
+
+    {
+        let db = Database::builder(&folder).open()?;
+
+        // NOTE: Recovered keyspaces are counted, too
+        assert_eq!(3, crate::drop::load_drop_counter());
+
+        let tree = db.keyspace("tree", KeyspaceCreateOptions::default)?;
+        assert_eq!(3, crate::drop::load_drop_counter());
+
+        assert!(tree.contains_key("a")?);
     }
 
     assert_eq!(0, crate::drop::load_drop_counter());
@@ -116,201 +159,176 @@ fn whitebox_db_drop_2() -> crate::Result<()> {
     Ok(())
 }
 
-#[test]
-pub fn test_exotic_keyspace_names() -> crate::Result<()> {
-    let folder = tempfile::tempdir()?;
-    let db = Database::builder(&folder).open()?;
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
 
-    for name in ["hello$world", "hello#world", "hello.world", "hello_world"] {
-        let tree = db.keyspace(name, KeyspaceCreateOptions::default)?;
-        tree.insert("a", "a")?;
-        assert_eq!(1, tree.len()?);
+    for dirent in std::fs::read_dir(src)? {
+        let dirent = dirent?;
+        let to = dst.join(dirent.file_name());
+
+        if dirent.file_type()?.is_dir() {
+            copy_dir(&dirent.path(), &to)?;
+        } else {
+            std::fs::copy(dirent.path(), to)?;
+        }
     }
 
     Ok(())
 }
 
 #[test]
-#[expect(clippy::unwrap_used)]
-fn recover_sealed_smoke_test() -> crate::Result<()> {
+fn db_flush_after_crash_with_orphan_table() -> crate::Result<()> {
     let folder = tempfile::tempdir()?;
-
-    for i in 0_u128..3 {
-        let db = Database::create_or_recover(Database::builder(folder.path()).into_config())?;
-
-        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-
-        assert_eq!(i, tree.len()?.try_into().unwrap());
-
-        tree.insert(i.to_be_bytes(), i.to_be_bytes())?;
-        assert_eq!(i + 1, tree.len()?.try_into().unwrap());
-
-        tree.rotate_memtable_and_wait()?;
-    }
-
-    Ok(())
-}
-
-#[test]
-#[expect(clippy::unwrap_used)]
-fn recover_sealed_order() -> crate::Result<()> {
-    let folder = tempfile::tempdir()?;
+    let crashed = tempfile::tempdir()?;
 
     {
-        let db = Database::builder(folder.path())
+        let db = Database::builder(&folder)
             .worker_threads_unchecked(0)
             .open()?;
 
         let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        tree.insert("a", "a", crate::DurabilityLevel::SyncAll)?;
 
-        tree.insert("a", "a")?;
-        tree.rotate_memtable()?;
+        copy_dir(folder.path(), crashed.path())?;
 
-        tree.insert("a", "b")?;
-        tree.rotate_memtable()?;
+        tree.flush(true)?;
+        assert_eq!(1, tree.table_count());
 
-        tree.insert("a", "c")?;
-        tree.rotate_memtable()?;
+        copy_dir(
+            &folder.path().join("tables"),
+            &crashed.path().join("tables"),
+        )?;
     }
 
     {
-        let db = Database::create_or_recover(Database::builder(folder.path()).into_config())?;
+        let db = Database::builder(&crashed)
+            .worker_threads_unchecked(0)
+            .open()?;
 
         let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        assert!(tree.contains_key("a")?);
 
-        assert_eq!(b"c", &*tree.get("a")?.unwrap());
+        let result = tree.flush(true);
+
+        assert!(
+            result.is_ok(),
+            "flush after crash recovery failed: {result:?}"
+        );
+        assert_eq!(1, tree.table_count());
+        assert!(tree.contains_key("a")?);
     }
 
     Ok(())
 }
 
 #[test]
-#[expect(clippy::unwrap_used)]
-fn recover_sealed_blob() -> crate::Result<()> {
+fn db_seqno_not_reused_after_delete_keyspace() -> crate::Result<()> {
     let folder = tempfile::tempdir()?;
 
-    for i in 0_u128..3 {
-        let db = Database::create_or_recover(Database::builder(folder.path()).into_config())?;
+    let seqno_before = {
+        let db = Database::builder(&folder)
+            .worker_threads_unchecked(0)
+            .open()?;
 
-        let tree = db.keyspace("default", || {
-            KeyspaceCreateOptions::default()
-                .max_memtable_size(1_000)
-                .with_kv_separation(Some(KvSeparationOptions::default()))
-        })?;
+        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        tree.insert("a", "a", crate::DurabilityLevel::SyncAll)?;
 
-        assert_eq!(i, tree.len()?.try_into().unwrap());
+        let other = db.keyspace("other", KeyspaceCreateOptions::default)?;
+        db.delete_keyspace(other)?;
 
-        tree.insert(i.to_be_bytes(), i.to_be_bytes().repeat(1_024))?;
-        assert_eq!(i + 1, tree.len()?.try_into().unwrap());
-
-        tree.rotate_memtable_and_wait()?;
-    }
-
-    Ok(())
-}
-
-#[test]
-#[expect(clippy::unwrap_used)]
-fn recover_sealed_pair_1() -> crate::Result<()> {
-    let folder = tempfile::tempdir()?;
-
-    for i in 0_u128..3 {
-        let db = Database::create_or_recover(Database::builder(folder.path()).into_config())?;
-
-        let tree = db.keyspace("default", || {
-            KeyspaceCreateOptions::default().max_memtable_size(1_000)
-        })?;
-        let tree2 = db.keyspace("default2", || {
-            KeyspaceCreateOptions::default()
-                .max_memtable_size(1_000)
-                .with_kv_separation(Some(KvSeparationOptions::default()))
-        })?;
-
-        assert_eq!(i, tree.len()?.try_into().unwrap());
-        assert_eq!(i, tree2.len()?.try_into().unwrap());
-
-        let mut batch = db.batch();
-        batch.insert(&tree, i.to_be_bytes(), i.to_be_bytes());
-        batch.insert(&tree2, i.to_be_bytes(), i.to_be_bytes().repeat(1_024));
-        batch.commit()?;
-
-        assert_eq!(i + 1, tree.len()?.try_into().unwrap());
-        assert_eq!(i + 1, tree2.len()?.try_into().unwrap());
-
-        tree.rotate_memtable_and_wait()?;
-    }
-
-    Ok(())
-}
-
-#[test]
-fn recover_sealed_partially_flushed_batch() -> crate::Result<()> {
-    let folder = tempfile::tempdir()?;
-
-    let unflushed_size = {
-        let db = Database::builder(folder.path()).open()?;
-        let a = db.keyspace("a", KeyspaceCreateOptions::default)?;
-        let b = db.keyspace("b", KeyspaceCreateOptions::default)?;
-
-        let mut batch = db.batch();
-        for x in 0_u64..100 {
-            batch.insert(&a, x.to_be_bytes(), "a");
-            batch.insert(&b, x.to_be_bytes(), "b");
-        }
-        batch.commit()?;
-
-        a.rotate_memtable_and_wait()?;
-
-        let mut batch = db.batch();
-        for x in 100_u64..200 {
-            batch.insert(&a, x.to_be_bytes(), "a");
-        }
-        batch.commit()?;
-
-        db.supervisor.journal.get_writer()?.rotate()?;
-
-        a.tree.active_memtable().size() + b.tree.active_memtable().size()
+        db.next_seqno()
     };
 
-    {
-        let db = Database::builder(folder.path())
-            .worker_threads_unchecked(0)
-            .open()?;
-        let a = db.keyspace("a", KeyspaceCreateOptions::default)?;
-        let b = db.keyspace("b", KeyspaceCreateOptions::default)?;
+    let db = Database::builder(&folder)
+        .worker_threads_unchecked(0)
+        .open()?;
 
-        assert_eq!(unflushed_size, db.write_buffer_size());
-        assert_eq!(200, a.len()?);
-        assert_eq!(100, b.len()?);
+    assert_eq!(seqno_before, db.next_seqno());
+
+    Ok(())
+}
+
+/// A v3 migration that crashed right before its last steps is run again.
+///
+/// The first attempt already rotated the manifest (flushes rotate it once it is over
+/// the threshold), so it left behind a manifest fragment other than `v0`.
+#[test]
+fn db_v3_migration_rerun_after_crash_with_rotated_manifest() -> crate::Result<()> {
+    let fixture = std::path::Path::new("test_fixture/v3_keyspace");
+
+    let dir = tempfile::tempdir()?;
+    copy_dir(fixture, dir.path())?;
+
+    // Migration attempt
+    {
+        let db = Database::builder(&dir)
+            .worker_threads_unchecked(0)
+            .manifest_rotation_threshold(1)
+            .open()?;
+
+        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        assert_eq!(Some(b"avalue".as_slice()), tree.get("a")?.as_deref());
+    }
+
+    assert!(
+        !dir.path().join("v0").try_exists()?,
+        "manifest should have been rotated during the migration",
+    );
+
+    for file in ["version", "0.jnl"] {
+        std::fs::copy(fixture.join(file), dir.path().join(file))?;
+    }
+    copy_dir(&fixture.join("keyspaces"), &dir.path().join("keyspaces"))?;
+
+    // Second migration attempt
+    {
+        let db = Database::builder(&dir)
+            .worker_threads_unchecked(0)
+            .manifest_rotation_threshold(1)
+            .open()?;
+
+        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        assert_eq!(Some(b"avalue".as_slice()), tree.get("a")?.as_deref());
     }
 
     Ok(())
 }
 
-// Regression test for https://github.com/fjall-rs/fjall/issues/328
+/// Creating a database crashed right before the version marker was written
 #[test]
-fn delete_keyspace_1() -> crate::Result<()> {
-    let folder = tempfile::tempdir()?;
+fn db_create_again_after_crash() -> crate::Result<()> {
+    let dir = tempfile::tempdir()?;
 
     {
-        let db = Database::builder(folder.path()).open()?;
-        let _keep = db.keyspace("keep", KeyspaceCreateOptions::default)?;
-        let a = db.keyspace("a", KeyspaceCreateOptions::default)?;
-        a.insert("stale", "written to a")?;
-        db.delete_keyspace(a)?;
+        let _db = Database::builder(&dir).worker_threads_unchecked(0).open()?;
     }
 
-    {
-        let db = Database::builder(folder.path()).open()?;
-        let b = db.keyspace("b", KeyspaceCreateOptions::default)?;
-        assert!(b.is_empty()?, "keyspace b should be empty");
-    }
+    // NOTE: The version marker is written last
+    std::fs::remove_file(dir.path().join("version"))?;
 
-    {
-        let db = Database::builder(folder.path()).open()?;
-        let b = db.keyspace("b", KeyspaceCreateOptions::default)?;
-        assert!(b.is_empty()?, "keyspace b should still be empty");
-    }
+    let result = Database::builder(&dir).worker_threads_unchecked(0).open();
+    assert!(result.is_ok(), "opening again failed: {:?}", result.err());
 
     Ok(())
+}
+
+/// Values may be up to 512 MiB, larger ones are rejected before they reach the WAL
+#[test]
+#[should_panic = "Values can be up to 512 MiB long"]
+#[expect(clippy::unwrap_used)]
+fn db_value_larger_than_512_mib() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let db = Database::builder(&dir)
+        .worker_threads_unchecked(0)
+        .open()
+        .unwrap();
+
+    let tree = db
+        .keyspace("default", KeyspaceCreateOptions::default)
+        .unwrap();
+
+    let big = crate::Slice::from(vec![0u8; crate::batch::item::MAX_VALUE_LEN + 1]);
+
+    let _ = tree.insert("big", big, Buffer);
 }

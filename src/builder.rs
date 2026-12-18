@@ -2,7 +2,7 @@
 // This source code is licensed under both the Apache 2.0 and MIT License
 // (found in the LICENSE-* files in the repository)
 
-use crate::{db_config::CompactionFilterAssigner, Config};
+use crate::Config;
 use lsm_tree::{Cache, CompressionType, DescriptorTable};
 use std::{marker::PhantomData, path::Path, sync::Arc};
 
@@ -50,32 +50,24 @@ impl<O: Openable> Builder<O> {
         self
     }
 
-    /// Sets the compression type to use for large values that are written into the journal file.
+    /// Sets the compression type to use for large values that are written into the write-ahead log.
     #[must_use]
-    pub fn journal_compression(mut self, comp: CompressionType) -> Self {
-        self.inner.journal_compression_type = comp;
+    pub fn wal_compression(mut self, comp: CompressionType) -> Self {
+        self.inner.wal_compression_type = comp;
         self
     }
 
-    /// If `false`, write batches or transactions automatically flush data to the operating system.
+    /// Sets the maximum number of WAL bytes processed by one write-pipeline leader term.
     ///
-    /// Default = false
+    /// Default = 1 MB
     ///
-    /// Set to `true` to handle persistence manually, e.g. manually using `PersistMode::SyncData` for ACID transactions.
-    #[must_use]
-    pub fn manual_journal_persist(mut self, flag: bool) -> Self {
-        self.inner.manual_journal_persist = flag;
-        self
-    }
-
-    /// Disables write stalls & halts.
+    /// # Caution
     ///
-    /// Only used for deterministic testing, where flushes & compactions are run manually,
-    /// so nothing would ever relieve a stall.
+    /// This feature is experimental.
     #[doc(hidden)]
     #[must_use]
-    pub fn disable_write_stalls(mut self, flag: bool) -> Self {
-        self.inner.disable_write_stalls = flag;
+    pub fn write_pipeline_leader_capacity(mut self, bytes: usize) -> Self {
+        self.inner.write_pipeline_leader_capacity = bytes;
         self
     }
 
@@ -101,7 +93,58 @@ impl<O: Openable> Builder<O> {
         self
     }
 
+    /// Disables write stalls and write halts.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn disable_write_stalls(mut self, flag: bool) -> Self {
+        self.inner.disable_write_stalls = flag;
+        self
+    }
+
+    /// Sets the size (in bytes) above which the DB manifest is rotated.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn manifest_rotation_threshold(mut self, bytes: u64) -> Self {
+        self.inner.manifest_rotation_threshold = bytes;
+        self
+    }
+
+    /// Sets the size (in bytes) above which the active WAL fragment is rotated.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn wal_rotation_threshold(mut self, bytes: u64) -> Self {
+        self.inner.wal_rotation_threshold = bytes;
+        self
+    }
+
+    /// Sets the size (in bytes) new WAL fragments are preallocated to.
+    ///
+    /// Can be set to 0 to disable preallocation.
+    ///
+    /// Default = 64 MiB
+    #[doc(hidden)]
+    #[must_use]
+    pub fn wal_preallocation(mut self, bytes: u64) -> Self {
+        self.inner.wal_preallocation_bytes = bytes;
+        self
+    }
+
+    /// Sets the value size (in bytes) from which values are compressed in the write-ahead log,
+    /// see [`Builder::wal_compression`].
+    #[doc(hidden)]
+    #[must_use]
+    pub fn wal_compression_threshold(mut self, bytes: u32) -> Self {
+        self.inner.wal_compression_threshold = bytes;
+        self
+    }
+
     /// Sets the upper limit for cached file descriptors.
+    ///
+    /// All user data stored in multiple, immutable files.
+    /// Large database can approach hundreds or thousands of files; for IO-bound workloads
+    /// this may require many `fopen()` (or equivalent) syscalls.
+    ///
+    /// Caching files descriptors reduces the impact of such syscalls, at the cost of more open file descriptors.
     ///
     /// # Note
     ///
@@ -116,24 +159,30 @@ impl<O: Openable> Builder<O> {
         self
     }
 
-    /// Maximum size of all journals in bytes.
+    /// Sets the maximum size of all write-ahead log fragments in bytes.
     ///
     /// Default = 512 MiB
+    ///
+    /// Same as `max_total_wal_size` in `RocksDB`.
     ///
     /// # Panics
     ///
     /// Panics if < 64 MiB.
-    ///
-    /// Same as `max_total_wal_size` in `RocksDB`.
     #[must_use]
-    pub fn max_journaling_size(mut self, bytes: u64) -> Self {
+    pub fn max_wal_size(self, bytes: u64) -> Self {
         assert!(bytes >= 64 * 1_024 * 1_024);
 
-        self.inner.max_journaling_size_in_bytes = bytes;
+        self.max_wal_size_unchecked(bytes)
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn max_wal_size_unchecked(mut self, bytes: u64) -> Self {
+        self.inner.max_wal_size_in_bytes = bytes;
         self
     }
 
-    /// Maximum size of all memtables in bytes.
+    /// Sets the maximum size of all memtables in bytes.
     ///
     /// Similar to `db_write_buffer_size` in `RocksDB`, however it is disabled by default in `RocksDB`.
     ///
@@ -161,7 +210,7 @@ impl<O: Openable> Builder<O> {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{PersistMode, Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// # let folder = tempfile::tempdir()?.into_path();
     /// let db = Database::builder(&folder).temporary(true).open()?;
     ///
@@ -177,31 +226,50 @@ impl<O: Openable> Builder<O> {
         self
     }
 
-    /// Installs a factory that assigns compaction filters to new or recovered keyspaces.
+    /// Adds a function that assigns compaction filter factories to new or recovered
+    /// keyspaces, by keyspace name.
+    ///
+    /// Can be called multiple times, e.g. once for the application's own keyspaces and once
+    /// for a library that shares the database.
+    /// The functions are asked in the order they were added, and the first one that
+    /// returns a factory wins.
     ///
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{PersistMode, Database, KeyspaceCreateOptions};
-    /// # use std::sync::Arc;
-    /// # let folder = tempfile::tempdir()?.keep();
+    /// # use fjall::Database;
     /// use lsm_tree::compaction::filter::Factory;
+    /// use std::sync::Arc;
+    /// // use third_party_library::some_other_filters;
+    /// #
+    /// # // e.g. exported by a library that shares the database
+    /// # fn some_other_filters(keyspace: &str) -> Option<Arc<dyn Factory>> {
+    /// #   match keyspace {
+    /// #        "library_items" => todo!(),
+    /// #        _ => None,
+    /// #    }
+    /// # }
     ///
+    /// # let folder = tempfile::tempdir()?;
     /// let db = Database::builder(&folder)
-    ///     .temporary(true)
-    ///     .with_compaction_filter_factories(
-    ///         Arc::new(|keyspace| {
-    ///             // Match on the keyspace name to assign specific compaction filters
-    ///             todo!()
-    ///         })
-    ///     )
+    ///     .with_compaction_filters(|keyspace| match keyspace {
+    ///         "my_items" => todo!(),
+    ///         _ => None,
+    ///     })
+    ///     .with_compaction_filters(some_other_filters)
     ///     .open()?;
-    ///
     /// #
     /// # Ok::<_, fjall::Error>(())
     /// ```
-    pub fn with_compaction_filter_factories(mut self, f: CompactionFilterAssigner) -> Self {
-        self.inner.compaction_filter_factory_assigner = Some(f);
+    #[must_use]
+    pub fn with_compaction_filters(
+        mut self,
+        f: impl Fn(&str) -> Option<Arc<dyn lsm_tree::compaction::filter::Factory>>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Self {
+        self.inner.compaction_filter_assigners.push(Arc::new(f));
         self
     }
 }

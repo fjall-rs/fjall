@@ -2,13 +2,14 @@
 // This source code is licensed under both the Apache 2.0 and MIT License
 // (found in the LICENSE-* files in the repository)
 
+use super::lock::SingleWriterGuard;
 use crate::{
     snapshot_nonce::SnapshotNonce,
     tx::{single_writer::keyspace::SingleWriterTxKeyspace, write_tx::BaseTransaction},
-    Guard, Iter, Keyspace, PersistMode, Readable, SingleWriterTxDatabase,
+    DurabilityLevel, Guard, Iter, Keyspace, Readable, SingleWriterTxDatabase,
 };
 use lsm_tree::{UserKey, UserValue};
-use std::{ops::RangeBounds, sync::MutexGuard};
+use std::ops::RangeBounds;
 
 /// A single-writer (serialized) cross-keyspace transaction
 ///
@@ -20,12 +21,12 @@ use std::{ops::RangeBounds, sync::MutexGuard};
 /// For that reason, you should try to keep transactions short-lived, and make sure they
 /// are not held somewhere forever.
 #[clippy::has_significant_drop]
-pub struct WriteTransaction<'a> {
-    _guard: MutexGuard<'a, ()>,
+pub struct WriteTransaction {
+    _guard: SingleWriterGuard,
     inner: BaseTransaction,
 }
 
-impl Readable for WriteTransaction<'_> {
+impl Readable for WriteTransaction {
     fn get<K: AsRef<[u8]>>(
         &self,
         keyspace: impl AsRef<Keyspace>,
@@ -75,11 +76,11 @@ impl Readable for WriteTransaction<'_> {
     }
 }
 
-impl<'tx> WriteTransaction<'tx> {
+impl WriteTransaction {
     pub(crate) fn new(
         db: SingleWriterTxDatabase,
         nonce: SnapshotNonce,
-        guard: MutexGuard<'tx, ()>,
+        guard: SingleWriterGuard,
     ) -> Self {
         Self {
             _guard: guard,
@@ -87,31 +88,26 @@ impl<'tx> WriteTransaction<'tx> {
         }
     }
 
-    /// Sets the durability level.
-    #[must_use]
-    pub fn durability(mut self, mode: Option<PersistMode>) -> Self {
-        self.inner = self.inner.durability(mode);
-        self
-    }
-
     /// Removes an item and returns its value if it existed.
     ///
     /// ```
-    /// # use fjall::{SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
     /// # use std::sync::Arc;
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx();
     ///
     /// let taken = tx.take(&tree, "a")?.unwrap();
     /// assert_eq!(b"abc", &*taken);
-    /// tx.commit()?;
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert!(item.is_none());
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -135,41 +131,45 @@ impl<'tx> WriteTransaction<'tx> {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{SingleWriterTxDatabase, KeyspaceCreateOptions, Slice, Readable};
+    /// # use fjall::{DurabilityLevel, SingleWriterTxDatabase, KeyspaceCreateOptions, Slice, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx();
     ///
     /// let updated = tx.update_fetch(&tree, "a", |_| Some(Slice::from(*b"def")))?.unwrap();
     /// assert_eq!(b"def", &*updated);
-    /// tx.commit()?;
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert_eq!(Some("def".as_bytes().into()), item);
     /// #
     /// # Ok::<(), fjall::Error>(())
     /// ```
     ///
     /// ```
-    /// # use fjall::{SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
     /// # use std::sync::Arc;
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx();
     ///
     /// let updated = tx.update_fetch(&tree, "a", |_| None)?;
     /// assert!(updated.is_none());
-    /// tx.commit()?;
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert!(item.is_none());
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -194,41 +194,45 @@ impl<'tx> WriteTransaction<'tx> {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{SingleWriterTxDatabase, KeyspaceCreateOptions, Slice, Readable};
+    /// # use fjall::{DurabilityLevel, SingleWriterTxDatabase, KeyspaceCreateOptions, Slice, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx();
     ///
     /// let prev = tx.fetch_update(&tree, "a", |_| Some(Slice::from(*b"def")))?.unwrap();
     /// assert_eq!(b"abc", &*prev);
-    /// tx.commit()?;
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert_eq!(Some("def".as_bytes().into()), item);
     /// #
     /// # Ok::<(), fjall::Error>(())
     /// ```
     ///
     /// ```
-    /// # use fjall::{SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
     /// # use std::sync::Arc;
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx();
     ///
     /// let prev = tx.fetch_update(&tree, "a", |_| None)?.unwrap();
     /// assert_eq!(b"abc", &*prev);
-    /// tx.commit()?;
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert!(item.is_none());
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -248,7 +252,7 @@ impl<'tx> WriteTransaction<'tx> {
 
     // Inserts a key-value pair into the keyspace.
     ///
-    /// Keys may be up to 65536 bytes long, values up to 2^32 bytes.
+    /// Keys may be up to 65535 bytes long, values up to 512 MiB.
     /// Shorter keys and values result in better performance.
     ///
     /// If the key already exists, the item will be overwritten.
@@ -256,13 +260,15 @@ impl<'tx> WriteTransaction<'tx> {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "previous_value")?;
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "previous_value");
+    /// tx.commit(DurabilityLevel::Buffer)?;
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     ///
     /// let mut tx = db.write_tx();
     /// tx.insert(&tree, "a", "new_value");
@@ -270,7 +276,7 @@ impl<'tx> WriteTransaction<'tx> {
     /// drop(tx);
     ///
     /// // Write was not committed
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     /// #
     /// # Ok::<(), fjall::Error>(())
     /// ```
@@ -285,19 +291,21 @@ impl<'tx> WriteTransaction<'tx> {
 
     /// Removes an item from the keyspace.
     ///
-    /// The key may be up to 65536 bytes long.
+    /// The key may be up to 65535 bytes long.
     /// Shorter keys result in better performance.
     ///
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "previous_value")?;
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "previous_value");
+    /// tx.commit(DurabilityLevel::Buffer)?;
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     ///
     /// let mut tx = db.write_tx();
     /// tx.remove(&tree, "a");
@@ -309,7 +317,7 @@ impl<'tx> WriteTransaction<'tx> {
     /// drop(tx);
     ///
     /// // Deletion was not committed
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     /// #
     /// # Ok::<(), fjall::Error>(())
     /// ```
@@ -331,13 +339,15 @@ impl<'tx> WriteTransaction<'tx> {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, SingleWriterTxDatabase, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "previous_value")?;
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&tree, "a", "previous_value");
+    /// tx.commit(DurabilityLevel::Buffer)?;
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     ///
     /// let mut tx = db.write_tx();
     /// tx.remove_weak(&tree, "a");
@@ -349,7 +359,7 @@ impl<'tx> WriteTransaction<'tx> {
     /// drop(tx);
     ///
     /// // Deletion was not committed
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     /// #
     /// # Ok::<(), fjall::Error>(())
     /// ```
@@ -358,13 +368,13 @@ impl<'tx> WriteTransaction<'tx> {
         self.inner.remove_weak(keyspace.inner(), key);
     }
 
-    /// Commits the transaction.
+    /// Commits the transaction, with the given durability level.
     ///
     /// # Errors
     ///
     /// Will return `Err` if an IO error occurs.
-    pub fn commit(self) -> crate::Result<()> {
-        self.inner.commit()
+    pub fn commit(self, durability: DurabilityLevel) -> crate::Result<()> {
+        self.inner.commit(durability)
     }
 
     /// More explicit alternative to dropping the transaction

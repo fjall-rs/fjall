@@ -1,4 +1,5 @@
-use fjall::{PersistMode, Readable, SingleWriterTxDatabase};
+use fjall::{DurabilityLevel, Readable, SingleWriterTxDatabase};
+use fjall::DurabilityLevel::Buffer;
 use std::path::Path;
 
 const ITEM_COUNT: u64 = 200;
@@ -14,7 +15,11 @@ fn main() -> fjall::Result<()> {
     let dst = db.keyspace("dst", fjall::KeyspaceCreateOptions::default)?;
 
     for _ in 0..ITEM_COUNT {
-        src.insert(scru128::new_string(), "")?;
+        {
+            let mut tx = db.write_tx();
+            tx.insert(&src, scru128::new_string(), "");
+            tx.commit(Buffer)?;
+        }
     }
 
     let movers = (0..4)
@@ -43,7 +48,7 @@ fn main() -> fjall::Result<()> {
                         tx.remove(&src, key.clone());
                         tx.insert(&dst, key, value);
 
-                        tx.commit()?;
+                        tx.commit(Buffer)?;
 
                         println!("consumer {idx} moved {task_id}");
 

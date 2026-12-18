@@ -2,7 +2,8 @@
 // This source code is licensed under both the Apache 2.0 and MIT License
 // (found in the LICENSE-* files in the repository)
 
-//! Fjall is a log-structured embeddable key-value storage engine written in Rust. It features:
+//! Fjall is a log-structured embeddable key-value storage engine written in Rust.
+//! It features:
 //!
 //! - A thread-safe BTreeMap-like API
 //! - 100% safe & stable Rust
@@ -13,20 +14,21 @@
 //! - Serializable transactions (optional)
 //! - Key-value separation for large blob use cases (optional)
 //! - Automatic background maintenance
+//! - Incremental backups
 //!
 //! It is not:
 //!
 //! - A standalone database server
 //! - A relational or wide-column database: it has no notion of columns or query language
 //!
-//! Keys are limited to 65536 bytes, values are limited to 2^32 bytes. As is normal with any kind of storage engine, larger keys and values have a bigger performance impact.
+//! Keys are limited to 65535 bytes, values are limited to 512 MiB. As is normal with any kind of storage engine, larger keys and values have a bigger performance impact.
 //!
 //! For the underlying LSM-tree implementation, see: <https://crates.io/crates/lsm-tree>.
 //!
 //! ## Basic usage
 //!
 //! ```
-//! use fjall::{PersistMode, Database, KeyspaceCreateOptions};
+//! use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
 //! #
 //! # let folder = tempfile::tempdir().unwrap();
 //!
@@ -39,13 +41,13 @@
 //! let items = db.keyspace("my_items", KeyspaceCreateOptions::default)?;
 //!
 //! // Write some data
-//! items.insert("a", "hello")?;
+//! items.insert("a", "hello", DurabilityLevel::Buffer)?;
 //!
 //! // And retrieve it
 //! let bytes = items.get("a")?;
 //!
 //! // Or remove it again
-//! items.remove("a")?;
+//! items.remove("a", DurabilityLevel::Buffer)?;
 //!
 //! // Search by prefix
 //! for kv in items.prefix("user1") {
@@ -62,9 +64,9 @@
 //!   // ...
 //! }
 //!
-//! // Sync the journal to disk to make sure data is definitely durable
-//! // When the database is dropped, it will try to persist with `PersistMode::SyncAll` as well
-//! db.persist(PersistMode::SyncAll)?;
+//! // Sync the write-ahead log to disk to make sure data is definitely durable
+//! // When the database is dropped, it will try to persist with `DurabilityLevel::SyncAll` as well
+//! db.persist(DurabilityLevel::SyncAll)?;
 //! #
 //! # Ok::<_, fjall::Error>(())
 //! ```
@@ -76,7 +78,7 @@
 #![deny(clippy::unwrap_used)]
 #![deny(clippy::indexing_slicing)]
 #![warn(clippy::pedantic, clippy::nursery)]
-#![warn(clippy::expect_used)]
+#![warn(clippy::expect_used, clippy::collapsible_if)]
 #![allow(clippy::missing_const_for_fn, clippy::significant_drop_tightening)]
 #![warn(clippy::multiple_crate_versions)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -90,6 +92,7 @@ macro_rules! fail_iter {
     };
 }
 
+mod backup;
 mod batch;
 mod builder;
 
@@ -107,16 +110,19 @@ mod db;
 #[cfg(test)]
 mod db_test;
 
+mod cache_pad;
+mod durability;
 mod error;
 mod file;
-mod flush;
+mod file_resolver;
 mod guard;
 mod ingestion;
 mod iter;
-mod journal;
 mod keyspace;
+mod ledger;
+mod legacy;
 mod locked_file;
-mod meta_keyspace;
+mod manifest;
 mod path;
 mod poison;
 mod readable;
@@ -128,8 +134,10 @@ mod stats;
 mod supervisor;
 mod tx;
 mod version;
+mod wal;
 mod worker_pool;
 mod write_buffer_manager;
+mod write_pipeline;
 
 pub(crate) type HashMap<K, V> =
     std::collections::HashMap<K, V, xxhash_rust::xxh3::Xxh3DefaultBuilder>;
@@ -144,17 +152,19 @@ pub mod config {
 }
 
 pub use {
+    backup::{Backup, BackupId, BackupInfo, BackupMode},
     batch::WriteBatch as OwnedWriteBatch,
     builder::Builder as DatabaseBuilder,
     db::Database,
     db_config::Config,
+    durability::DurabilityLevel,
     error::{Error, Result},
     guard::Guard,
     iter::Iter,
-    journal::{error::RecoveryError as JournalRecoveryError, writer::PersistMode},
     keyspace::{options::CreateOptions as KeyspaceCreateOptions, Keyspace},
     readable::Readable,
     snapshot::Snapshot,
+    stats::{DatabaseStats, WalRecoveryStats},
     version::FormatVersion,
 };
 
@@ -167,6 +177,13 @@ pub use tx::optimistic::{
     Conflict, OptimisticTxDatabase, OptimisticTxDatabaseBuilder, OptimisticTxKeyspace,
     WriteTransaction as OptimisticWriteTx,
 };
+
+#[cfg(feature = "__internal_bench")]
+#[doc(hidden)]
+pub use tx::optimistic::{CommittedTxnTracker, ConflictManager};
+
+#[doc(hidden)]
+pub use crate::legacy::v3::journal::JournalRecoveryError;
 
 #[doc(hidden)]
 pub use lsm_tree::{AbstractTree, AnyTree, Error as LsmError, TreeType};

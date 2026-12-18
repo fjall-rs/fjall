@@ -1,3 +1,4 @@
+use fjall::DurabilityLevel::Buffer;
 use tokio::task::spawn_blocking;
 
 #[tokio::main]
@@ -7,7 +8,7 @@ async fn main() -> fjall::Result<()> {
 
     {
         let items = items.clone();
-        spawn_blocking(move || items.insert("hello", "world"))
+        spawn_blocking(move || items.insert("hello", "world", Buffer))
             .await
             .expect("join failed")?;
     }

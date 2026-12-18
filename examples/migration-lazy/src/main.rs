@@ -1,3 +1,4 @@
+use fjall::DurabilityLevel::Buffer;
 use fjall::compaction::filter::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -65,11 +66,9 @@ impl Factory for MyFactory {
 
 fn main() -> fjall::Result<()> {
     let db = fjall::Database::builder(".fjall_data")
-        .with_compaction_filter_factories({
-            Arc::new(move |keyspace| match keyspace {
-                "items" => Some(Arc::new(MyFactory)),
-                _ => None,
-            })
+        .with_compaction_filters(|keyspace| match keyspace {
+            "items" => Some(Arc::new(MyFactory)),
+            _ => None,
         })
         .temporary(true)
         .open()?;
@@ -83,6 +82,7 @@ fn main() -> fjall::Result<()> {
             deprecated_column: "hello".to_string(),
         }))
         .unwrap(),
+        Buffer,
     )?;
     items.insert(
         "b",
@@ -91,6 +91,7 @@ fn main() -> fjall::Result<()> {
             deprecated_column: "hello".to_string(),
         }))
         .unwrap(),
+        Buffer,
     )?;
     items.insert(
         "c",
@@ -99,10 +100,11 @@ fn main() -> fjall::Result<()> {
             deprecated_column: "hello".to_string(),
         }))
         .unwrap(),
+        Buffer,
     )?;
-    items.insert("d", "dsadasdasd")?;
-    items.insert("e", &[255])?;
-    items.rotate_memtable_and_wait()?;
+    items.insert("d", "dsadasdasd", Buffer)?;
+    items.insert("e", &[255], Buffer)?;
+    db.flush_all()?;
 
     items.major_compact()?;
     assert_eq!(
