@@ -30,10 +30,12 @@ pub fn fsync_directory<P: AsRef<Path>>(_path: P) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Fsyncs an existing file.
-///
-/// NOTE: Opened for writing, because Windows cannot flush a read-only handle
-/// (`FlushFileBuffers` fails with "Access is denied").
+#[cfg(not(target_os = "windows"))]
+pub fn fsync_file(path: &Path) -> std::io::Result<()> {
+    std::fs::File::open(path)?.sync_all()
+}
+
+#[cfg(target_os = "windows")]
 pub fn fsync_file(path: &Path) -> std::io::Result<()> {
     std::fs::OpenOptions::new()
         .write(true)
