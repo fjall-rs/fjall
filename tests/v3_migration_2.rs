@@ -310,7 +310,9 @@ fn v3_migration_file_names() -> fjall::Result<()> {
 #[test]
 fn v3_migration_journal_compression() -> fjall::Result<()> {
     fn big(byte: u8, len: usize) -> Vec<u8> {
-        (0..len).map(|i| byte.wrapping_add((i % 16) as u8)).collect()
+        (0..len)
+            .map(|i| byte.wrapping_add((i % 16) as u8))
+            .collect()
     }
 
     let dir = tempfile::tempdir()?;
@@ -324,8 +326,14 @@ fn v3_migration_journal_compression() -> fjall::Result<()> {
 
         assert_eq!(4, tree.len()?);
 
-        assert_eq!(Some(b"smallvalue".as_slice()), tree.get("small")?.as_deref());
-        assert_eq!(Some(big(b'a', 8_192).as_slice()), tree.get("big")?.as_deref());
+        assert_eq!(
+            Some(b"smallvalue".as_slice()),
+            tree.get("small")?.as_deref()
+        );
+        assert_eq!(
+            Some(big(b'a', 8_192).as_slice()),
+            tree.get("big")?.as_deref()
+        );
         assert!(tree.get("removed")?.is_none());
         assert_eq!(
             Some(big(b'b', 16_384).as_slice()),
