@@ -2,11 +2,8 @@
 // This source code is licensed under both the Apache 2.0 and MIT License
 // (found in the LICENSE-* files in the repository)
 
-use crate::file::remove_file_if_exists;
-use std::{
-    fs::File,
-    path::{Path, PathBuf},
-};
+use crate::file::{fsync_file, remove_file_if_exists};
+use std::path::{Path, PathBuf};
 
 pub(super) const SHARED_FOLDER: &str = "shared";
 pub(super) const PRIVATE_FOLDER: &str = "private";
@@ -36,7 +33,7 @@ pub fn link_or_copy(src: &Path, dst: &Path) -> crate::Result<()> {
         );
 
         std::fs::copy(src, &tmp)?;
-        File::open(&tmp)?.sync_all()?;
+        fsync_file(&tmp)?;
     }
 
     std::fs::rename(&tmp, dst)?;

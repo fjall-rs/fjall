@@ -5,7 +5,8 @@
 use super::{file::link_or_copy, Backup, BackupId};
 use crate::{
     file::{
-        fsync_directory, rewrite_atomic, BLOBS_FOLDER, LOCK_FILE, TABLES_FOLDER, VERSION_MARKER,
+        fsync_directory, fsync_file, rewrite_atomic, BLOBS_FOLDER, LOCK_FILE, TABLES_FOLDER,
+        VERSION_MARKER,
     },
     file_resolver::KeyspaceFileResolver,
     locked_file::LockedFileGuard,
@@ -67,7 +68,7 @@ impl Backup {
             if entry.file_type()?.is_file() {
                 let dst = path.join(entry.file_name());
                 std::fs::copy(entry.path(), &dst)?;
-                std::fs::File::open(&dst)?.sync_all()?;
+                fsync_file(&dst)?;
             }
         }
 
