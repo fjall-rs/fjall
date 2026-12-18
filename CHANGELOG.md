@@ -12,7 +12,7 @@
 - [feat] `Database::stats()`, including statistics of the WAL recovery (`stats().wal_recovery`)
 - [feat] `DurabilityLevel::Visible`: writes are visible to readers, but not yet flushed to OS buffers
 - [api] Writes take a durability level per operation, e.g. `insert(key, value, durability)`, `remove(key, durability)`
-- [api] Renamed `PersistMode` to `DurabilityLevel`; `WriteBatch::durability` and write transactions' `durability` take a `DurabilityLevel` instead of `Option<PersistMode>`
+- [api] Renamed `PersistMode` to `DurabilityLevel`
 - [api] Renamed journal to write-ahead log: `journal_compression` -> `wal_compression`, `max_journaling_size` -> `max_wal_size`; removed `manual_journal_persist`
 - [api] Moved metrics from `Database` (and the transactional databases) into `stats()`: `write_buffer_size`, `journal_count` (now `wal_count`), `disk_space`
 - [api] Renamed `Database::seqno` to `next_seqno`; added `Database::path`
@@ -27,7 +27,7 @@
 - [fix] `major_compact` writes tables of the compaction strategy's target size instead of always 64 MiB
 - [perf] Rewritten snapshot tracker
 - [perf] Improved garbage collection of committed optimistic transactions
-- [misc] Values are now soft-limited to 1 GiB; though anything beyond a couple of MBs is a bad idea
+- [misc] Values are now soft-limited to 512 MiB; though anything beyond a couple of MBs is a bad idea
 - [msrv] Increased MSRV to 1.98
 
 # 3.1.0
