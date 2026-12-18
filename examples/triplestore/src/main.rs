@@ -1,4 +1,4 @@
-use fjall::{Database, Guard, Keyspace};
+use fjall::{Database, DurabilityLevel, Keyspace};
 use serde_json::Value;
 use std::path::Path;
 
@@ -24,14 +24,18 @@ impl Triplestore {
     }
 
     pub fn add_subject(&self, key: &str, data: &Value) -> fjall::Result<()> {
-        self.subjects
-            .insert(key, serde_json::to_string(data).expect("should serialize"))
+        self.subjects.insert(
+            key,
+            serde_json::to_string(data).expect("should serialize"),
+            DurabilityLevel::Buffer,
+        )
     }
 
     pub fn add_triple(&self, from: &str, verb: &str, to: &str, data: &Value) -> fjall::Result<()> {
         self.verbs.insert(
             format!("{from}\0{verb}\0{to}"),
             serde_json::to_string(data).expect("should serialize"),
+            DurabilityLevel::Buffer,
         )
     }
 
