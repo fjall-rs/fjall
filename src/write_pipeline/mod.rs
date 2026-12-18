@@ -146,23 +146,17 @@ impl WritePipeline {
     ) -> crate::Result<Result<(), Conflict>> {
         'start: loop {
             if is_leader {
-                return self
-                    .act_as_leader(record)
-                    .inspect(|_| {
-                        self.abdicate();
-                    })
-                    .inspect_err(|_| {
-                        self.state.poison_flag.poison();
-                        self.abdicate();
-                    })
-                    .and_then(|result| {
-                        // NOTE: Not a pipeline failure, so this must not poison the database
-                        if record.state() == WRITE_RECORD_STATE_KEYSPACE_DELETED {
-                            Err(crate::Error::KeyspaceDeleted)
-                        } else {
-                            Ok(result)
-                        }
-                    });
+                let result = self.act_as_leader(record);
+                self.abdicate();
+
+                return result.and_then(|result| {
+                    // NOTE: Not a pipeline failure, so this must not poison the database
+                    if record.state() == WRITE_RECORD_STATE_KEYSPACE_DELETED {
+                        Err(crate::Error::KeyspaceDeleted)
+                    } else {
+                        Ok(result)
+                    }
+                });
             }
 
             // Spin on record state until it is processed

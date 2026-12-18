@@ -1,6 +1,7 @@
 use super::State;
 use crate::{
     ledger::Ledger,
+    poison::PoisonSignal,
     snapshot_tracker::SnapshotTracker,
     write_buffer_manager::WriteBufferManager,
     write_pipeline::{record::WRITE_RECORD_STATE_CONFLICTED, WriteRecord, WriteRecordPayload},
@@ -49,6 +50,7 @@ pub struct LeaderTerm<'a> {
     seqno: &'a SequenceNumberCounter,
     write_buffer_size: &'a WriteBufferManager,
     snapshot_tracker: &'a SnapshotTracker,
+    poison_flag: &'a PoisonSignal,
 
     highest_seqno_published: Option<SeqNo>,
     collected_persist: Option<DurabilityLevel>,
@@ -61,7 +63,10 @@ pub struct LeaderTerm<'a> {
 
 impl<'a> LeaderTerm<'a> {
     pub fn new(state: &'a State) -> crate::Result<Self> {
-        let ledger_lock = state.ledger.lock().map_err(|_| crate::Error::Poisoned)?;
+        let ledger_lock = state.ledger.lock().map_err(|_| {
+            state.poison_flag.poison();
+            crate::Error::Poisoned
+        })?;
 
         // IMPORTANT: Check the poisoned flag after getting ledger, otherwise TOCTOU
         if state.poison_flag.is_poisoned() {
@@ -72,6 +77,7 @@ impl<'a> LeaderTerm<'a> {
             seqno: &state.seqno,
             write_buffer_size: &state.write_buffer_size,
             snapshot_tracker: &state.snapshot_tracker,
+            poison_flag: &state.poison_flag,
             ledger_lock,
             bytes_written: 0,
             capacity: 1_000_000,
@@ -86,7 +92,14 @@ impl<'a> LeaderTerm<'a> {
         self
     }
 
+    /// Processes a single write record.
     pub fn process(&mut self, write_record: &WriteRecord) -> crate::Result<()> {
+        self.process_inner(write_record).inspect_err(|_| {
+            self.poison_flag.poison();
+        })
+    }
+
+    fn process_inner(&mut self, write_record: &WriteRecord) -> crate::Result<()> {
         #[expect(
             clippy::expect_used,
             reason = "write record can only be initialized with payload, and only the leader consumes write records (exactly once)"
@@ -201,7 +214,10 @@ impl<'a> LeaderTerm<'a> {
     }
 
     pub fn finish(mut self, our_record: &WriteRecord) -> crate::Result<Result<(), Conflict>> {
-        self.ledger_lock.wal.persist(self.collected_persist)?;
+        if let Err(e) = self.ledger_lock.wal.persist(self.collected_persist) {
+            self.poison_flag.poison();
+            return Err(e);
+        }
 
         if let Some(seqno) = self.highest_seqno_published {
             self.snapshot_tracker.publish(seqno);
