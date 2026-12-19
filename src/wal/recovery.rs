@@ -47,11 +47,15 @@ fn decode_item<R: Read>(reader: &mut R, batch_seqno: SeqNo) -> crate::Result<Dec
     let keyspace_id = reader.read_u64_varint()?;
 
     let value_type = {
-        let value_type = reader.read_u8()?;
+        let tag = reader.read_u8()?;
 
-        value_type
-            .try_into()
-            .map_err(|()| crate::Error::InvalidTag(("ValueType", value_type)))?
+        match ValueType::try_from(tag) {
+            // NOTE: Indirections only exist inside tables, they are never written to the WAL
+            Ok(ValueType::Indirection) | Err(()) => {
+                return Err(crate::Error::InvalidTag(("ValueType", tag)));
+            }
+            Ok(value_type) => value_type,
+        }
     };
 
     let key_len = usize::from(reader.read_u16_varint()?);
@@ -184,7 +188,7 @@ impl<'a> WalRecovery<'a> {
             ValueType::Value => keyspace.tree.insert(item.key, item.value, item.seqno),
             ValueType::Tombstone => keyspace.tree.remove(item.key, item.seqno),
             ValueType::WeakTombstone => keyspace.tree.remove_weak(item.key, item.seqno),
-            ValueType::Indirection => unreachable!(),
+            ValueType::Indirection => unreachable!("rejected by decode_item"),
         };
 
         self.replayed_bytes += item_size;
@@ -291,6 +295,20 @@ mod tests {
         assert_eq!(5, decoded.seqno);
         assert_eq!(0, decoded.keyspace_id);
         assert_eq!(ValueType::Value, decoded.value_type);
+
+        Ok(())
+    }
+
+    #[test]
+    fn wal_kv_decode_rejects_indirection() -> crate::Result<()> {
+        let mut encoder = Encoder::default();
+        encoder.encode_kv(0, b"hello", b"world", ValueType::Indirection)?;
+        let encoded_bytes = encoder.to_vec();
+
+        assert!(matches!(
+            decode_item(&mut encoded_bytes.as_slice(), 5),
+            Err(crate::Error::InvalidTag(("ValueType", 4))),
+        ));
 
         Ok(())
     }
