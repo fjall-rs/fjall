@@ -465,7 +465,15 @@ impl Database {
                     }),
             );
 
-            ledger.manifest.append_db_edits(&db_edits)?;
+            ledger
+                .manifest
+                .append_db_edits(&db_edits)
+                .inspect_err(|e| {
+                    log::error!(
+                        "Persisting keyspace creation failed, which is a FATAL failure: {e:?}"
+                    );
+                    self.is_poisoned.poison();
+                })?;
 
             keyspaces.insert(name, handle.clone());
 
