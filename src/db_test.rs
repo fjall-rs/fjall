@@ -253,6 +253,40 @@ fn db_seqno_not_reused_after_delete_keyspace() -> crate::Result<()> {
     Ok(())
 }
 
+/// `persist` only syncs the WAL, it does not take a seqno
+///
+/// Otherwise the seqno would only be found in a WAL record without items; no keyspace
+/// keeps such a fragment alive, so it is pruned, and the seqno would be handed out again.
+#[test]
+fn db_persist_takes_no_seqno() -> crate::Result<()> {
+    let folder = tempfile::tempdir()?;
+
+    let seqno_before = {
+        let db = Database::builder(&folder)
+            .worker_threads_unchecked(0)
+            .open()?;
+
+        let seqno_before = db.next_seqno();
+
+        db.persist(crate::DurabilityLevel::SyncAll)?;
+        assert_eq!(seqno_before, db.next_seqno());
+
+        db.rotate_wal()?;
+
+        seqno_before
+    };
+
+    for _ in 0..2 {
+        let db = Database::builder(&folder)
+            .worker_threads_unchecked(0)
+            .open()?;
+
+        assert_eq!(seqno_before, db.next_seqno());
+    }
+
+    Ok(())
+}
+
 /// A v3 migration that crashed right before its last steps is run again.
 ///
 /// The first attempt already rotated the manifest (flushes rotate it once it is over

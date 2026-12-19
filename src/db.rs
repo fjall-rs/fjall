@@ -241,23 +241,18 @@ impl Database {
     ///
     /// Returns error, if an IO error occurred.
     pub fn persist(&self, mode: DurabilityLevel) -> crate::Result<()> {
-        use crate::write_pipeline::WriteRecordPayload;
+        // TODO: go through the write pipeline (without taking a seqno), so persists are grouped
 
-        let write_record =
-            crate::write_pipeline::WriteRecord::new(WriteRecordPayload::Multiple(vec![]))
-                .durability(mode);
+        let mut ledger = self.supervisor.ledger()?;
 
-        #[expect(
-            clippy::expect_used,
-            reason = "does not use OCC, so should not conflict"
-        )]
-        #[expect(clippy::missing_panics_doc)]
-        self.supervisor
-            .write_pipeline
-            .commit(Arc::new(write_record))?
-            .expect("should not do OCC");
+        // IMPORTANT: Check the poisoned flag after getting the ledger lock, otherwise TOCTOU
+        if self.is_poisoned.is_poisoned() {
+            return Err(crate::Error::Poisoned);
+        }
 
-        Ok(())
+        ledger.wal.persist(Some(mode)).inspect_err(|_| {
+            self.is_poisoned.poison();
+        })
     }
 
     /// Opens a database in the given directory.
