@@ -338,6 +338,17 @@ impl Database {
             return Err(crate::Error::KeyspaceDeleted);
         }
 
+        // Check that the keyspace is actually part of database.
+        if !keyspaces
+            .get(&handle.name)
+            .is_some_and(|registered| Arc::ptr_eq(&registered.0, &handle.0))
+        {
+            return Err(crate::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "keyspace does not belong to this database",
+            )));
+        }
+
         log::debug!("Deleting keyspace {:?} (#{})", handle.name, handle.id);
 
         // NOTE: The seqno of the clear below
