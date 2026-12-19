@@ -983,6 +983,12 @@ impl Database {
 
         let lock_file = LockedFileGuard::create_new(&config.path.join(LOCK_FILE))?;
 
+        if config.path.join(VERSION_MARKER).try_exists()? {
+            log::info!("Database was created in the meantime, recovering instead");
+            drop(lock_file);
+            return Self::recover(config);
+        }
+
         let tables_folder_path = config.path.join(TABLES_FOLDER);
         let blobs_folder_path = config.path.join(BLOBS_FOLDER);
 

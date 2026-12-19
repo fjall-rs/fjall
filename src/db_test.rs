@@ -317,6 +317,33 @@ fn db_create_again_after_crash() -> crate::Result<()> {
     Ok(())
 }
 
+/// The version marker appeared between looking for it and acquiring the lock,
+/// because another process created the database in the meantime
+#[test]
+fn db_create_new_does_not_wipe_existing_database() -> crate::Result<()> {
+    let dir = tempfile::tempdir()?;
+
+    {
+        let db = Database::builder(&dir).worker_threads_unchecked(0).open()?;
+        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+
+        // NOTE: Not flushed, so it only lives in the WAL
+        tree.insert("a", "a", Buffer)?;
+    }
+
+    {
+        let config = Database::builder(&dir)
+            .worker_threads_unchecked(0)
+            .into_config();
+
+        let db = Database::create_new(config)?;
+        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        assert!(tree.contains_key("a")?);
+    }
+
+    Ok(())
+}
+
 /// Values may be up to 512 MiB, larger ones are rejected before they reach the WAL
 #[test]
 #[should_panic = "Values can be up to 512 MiB long"]
