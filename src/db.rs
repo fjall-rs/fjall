@@ -634,11 +634,12 @@ impl Database {
     /// Returns an error if an I/O error occurs.
     #[doc(hidden)]
     pub fn rotate_manifest(&self) -> crate::Result<()> {
+        let mut ledger = self.supervisor.ledger()?;
+
+        // IMPORTANT: Check the poisoned flag after getting the ledger lock, otherwise TOCTOU
         if self.is_poisoned.is_poisoned() {
             return Err(crate::Error::Poisoned);
         }
-
-        let mut ledger = self.supervisor.ledger()?;
 
         self.supervisor
             .rotate_manifest(&mut ledger, &self.is_poisoned)
