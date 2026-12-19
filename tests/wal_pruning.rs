@@ -81,27 +81,38 @@ fn wal_rotate_empty_does_nothing() -> fjall::Result<()> {
 #[test]
 fn wal_pruned_oldest_first() -> fjall::Result<()> {
     let folder = tempfile::tempdir()?;
-    let db = open(folder.path())?;
 
-    let a = db.keyspace("a", KeyspaceCreateOptions::default)?;
-    let b = db.keyspace("b", KeyspaceCreateOptions::default)?;
+    {
+        let db = open(folder.path())?;
+        let a = db.keyspace("a", KeyspaceCreateOptions::default)?;
+        let b = db.keyspace("b", KeyspaceCreateOptions::default)?;
 
-    // 1. fragment #0: a + b
-    a.insert("a0", "a", SyncAll)?;
-    b.insert("b0", "b", SyncAll)?;
-    db.rotate_wal()?;
+        // 1. fragment #0: a + b
+        a.insert("a0", "a", SyncAll)?;
+        b.insert("b0", "b", SyncAll)?;
+        db.rotate_wal()?;
 
-    // 2. fragment #1: a only
-    a.insert("a1", "a", SyncAll)?;
-    db.rotate_wal()?;
-    assert_wal_count(&db, folder.path(), 3)?;
+        // 2. fragment #1: a only
+        a.insert("a1", "a", SyncAll)?;
+        db.rotate_wal()?;
+        assert_wal_count(&db, folder.path(), 3)?;
+    }
 
-    // NOTE: #1 is flushed, but #0 still needs b
-    a.flush(true)?;
-    assert_wal_count(&db, folder.path(), 3)?;
+    // NOTE: A rotation lists every keyspace with unflushed items, so #1 would wait for b
+    // itself; recovery rebuilds the watermarks from the fragments' items, so #1 only lists a
+    {
+        let db = open(folder.path())?;
+        let a = db.keyspace("a", KeyspaceCreateOptions::default)?;
+        let b = db.keyspace("b", KeyspaceCreateOptions::default)?;
+        assert_wal_count(&db, folder.path(), 3)?;
 
-    b.flush(true)?;
-    assert_wal_count(&db, folder.path(), 1)?;
+        // NOTE: #1 is flushed, but #0 still needs b
+        a.flush(true)?;
+        assert_wal_count(&db, folder.path(), 3)?;
+
+        b.flush(true)?;
+        assert_wal_count(&db, folder.path(), 1)?;
+    }
 
     Ok(())
 }
