@@ -35,7 +35,9 @@ pub fn migrate_v3_to_v4(config: Config, lock_file: LockedFileGuard) -> crate::Re
     // 1. migrate      : flush writes a table, then crash before the commit
     // 2. migrate again: the flush gets the same table ID, and fails because the file exists
     for folder in [TABLES_FOLDER, BLOBS_FOLDER] {
-        remove_dir_all_if_exists(&config.path.join(folder))?;
+        let folder = config.path.join(folder);
+        remove_dir_all_if_exists(&folder)?;
+        std::fs::create_dir_all(&folder)?;
     }
 
     log::debug!("Preparing database");
