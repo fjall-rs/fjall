@@ -870,10 +870,15 @@ impl Database {
                     );
                 }
 
+                // NOTE: The registry is keyed by name, but manifest and WAL refer to keyspaces
+                // by ID; IDs that are not in here belong to deleted keyspaces
+                let keyspaces_by_id: HashMap<InternalKeyspaceId, &Keyspace> =
+                    registry.values().map(|ks| (ks.id(), ks)).collect();
+
                 log::debug!("Replaying DB manifest");
                 {
                     for (&kid, vdata) in keyspace_versions {
-                        if let Some(keyspace) = registry.values().find(|ks| ks.id() == kid) {
+                        if let Some(keyspace) = keyspaces_by_id.get(&kid) {
                             keyspace
                                 .version_set_provider
                                 .hydrate(&keyspace.tree, vdata)?;
@@ -910,14 +915,7 @@ impl Database {
 
                 log::debug!("Replaying WAL");
                 {
-                    // NOTE: Unknown IDs belong to deleted keyspaces
-                    let highest_seqno = recover_wal(&db, &registry, |id| {
-                        registry
-                            .values()
-                            .find(|ks| ks.id() == id)
-                            .map(|ks| ks.name())
-                            .cloned()
-                    })?;
+                    let highest_seqno = recover_wal(&db, &registry, &keyspaces_by_id)?;
 
                     // See notes above
                     if let Some(highest_seqno) = highest_seqno {
@@ -926,6 +924,7 @@ impl Database {
                     }
                 }
 
+                drop(keyspaces_by_id);
                 drop(registry);
 
                 Ok(db)

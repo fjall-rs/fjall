@@ -3,9 +3,7 @@
 // (found in the LICENSE-* files in the repository)
 
 use crate::{
-    db::Keyspaces,
-    keyspace::{InternalKeyspaceId, KeyspaceKey},
-    Database, HashMap, WalRecoveryStats,
+    db::Keyspaces, keyspace::InternalKeyspaceId, Database, HashMap, Keyspace, WalRecoveryStats,
 };
 use byteorder::ReadBytesExt;
 use lsm_tree::{coding::Decode, CompressionType, SeqNo, UserKey, UserValue, ValueType};
@@ -130,9 +128,9 @@ fn decode_wal_record<R: Read>(reader: &mut R) -> crate::Result<DecodedRecord<'_,
 
 pub type Watermarks = HashMap<hwal::FragmentId, HashMap<InternalKeyspaceId, SeqNo>>;
 
-struct WalRecovery<'a, F> {
-    keyspaces: &'a Keyspaces,
-    get_keyspace_name: F,
+struct WalRecovery<'a> {
+    /// NOTE: IDs that are not in here belong to deleted keyspaces
+    keyspaces_by_id: &'a HashMap<InternalKeyspaceId, &'a Keyspace>,
     watermarks: Watermarks,
 
     /// Flush watermark of each keyspace, as recovered from the manifest.
@@ -150,21 +148,17 @@ struct WalRecovery<'a, F> {
     replayed_count: usize,
 }
 
-impl<'a, F> WalRecovery<'a, F>
-where
-    F: Fn(InternalKeyspaceId) -> Option<KeyspaceKey>,
-{
-    fn new(keyspaces: &'a Keyspaces, get_keyspace_name: F) -> Self {
+impl<'a> WalRecovery<'a> {
+    fn new(keyspaces_by_id: &'a HashMap<InternalKeyspaceId, &'a Keyspace>) -> Self {
         use crate::AbstractTree;
 
-        let flush_watermarks = keyspaces
-            .values()
-            .map(|ks| (ks.id(), ks.tree.get_flush_watermark()))
+        let flush_watermarks = keyspaces_by_id
+            .iter()
+            .map(|(&id, ks)| (id, ks.tree.get_flush_watermark()))
             .collect();
 
         Self {
-            keyspaces,
-            get_keyspace_name,
+            keyspaces_by_id,
             watermarks: HashMap::default(),
             flush_watermarks,
             replayed_bytes: 0,
@@ -182,28 +176,26 @@ where
         }
 
         // NOTE: Items of deleted keyspaces are skipped
-        let Some(keyspace_name) = (self.get_keyspace_name)(item.keyspace_id) else {
+        let Some(keyspace) = self.keyspaces_by_id.get(&item.keyspace_id) else {
             return;
         };
 
-        if let Some(keyspace) = self.keyspaces.get(&keyspace_name) {
-            let (item_size, _) = match item.value_type {
-                ValueType::Value => keyspace.tree.insert(item.key, item.value, item.seqno),
-                ValueType::Tombstone => keyspace.tree.remove(item.key, item.seqno),
-                ValueType::WeakTombstone => keyspace.tree.remove_weak(item.key, item.seqno),
-                ValueType::Indirection => unreachable!(),
-            };
+        let (item_size, _) = match item.value_type {
+            ValueType::Value => keyspace.tree.insert(item.key, item.value, item.seqno),
+            ValueType::Tombstone => keyspace.tree.remove(item.key, item.seqno),
+            ValueType::WeakTombstone => keyspace.tree.remove_weak(item.key, item.seqno),
+            ValueType::Indirection => unreachable!(),
+        };
 
-            self.replayed_bytes += item_size;
-            self.replayed_count += 1;
+        self.replayed_bytes += item_size;
+        self.replayed_count += 1;
 
-            self.watermarks
-                .entry(fragment_id)
-                .or_default()
-                .entry(item.keyspace_id)
-                .and_modify(|prev| *prev = (*prev).max(item.seqno))
-                .or_insert(item.seqno);
-        }
+        self.watermarks
+            .entry(fragment_id)
+            .or_default()
+            .entry(item.keyspace_id)
+            .and_modify(|prev| *prev = (*prev).max(item.seqno))
+            .or_insert(item.seqno);
     }
 
     fn into_watermarks(self) -> HashMap<hwal::FragmentId, HashMap<InternalKeyspaceId, SeqNo>> {
@@ -215,7 +207,7 @@ where
 pub fn recover_wal(
     db: &Database,
     keyspaces: &Keyspaces,
-    get_keyspace_name: impl Fn(InternalKeyspaceId) -> Option<KeyspaceKey>,
+    keyspaces_by_id: &HashMap<InternalKeyspaceId, &Keyspace>,
 ) -> crate::Result<Option<SeqNo>> {
     log::info!("Recovering WAL at {}", db.path().display());
 
@@ -225,13 +217,13 @@ pub fn recover_wal(
 
     let wal = &mut ledger.wal;
 
-    let mut recovery = wal.inner.recover()?;
-    let mut find_a_name = WalRecovery::new(keyspaces, get_keyspace_name);
+    let mut hwal_recovery = wal.inner.recover()?;
+    let mut recovery = WalRecovery::new(keyspaces_by_id);
 
     // NOTE: `None` if the WAL has no items
     let mut highest_seqno: Option<SeqNo> = None;
 
-    for record in recovery.by_ref() {
+    for record in hwal_recovery.by_ref() {
         let record = record?;
 
         let wal_fragment_id = record.fragment_id();
@@ -240,13 +232,13 @@ pub fn recover_wal(
         match decode_wal_record(&mut &payload[..])? {
             DecodedRecord::Single(item) => {
                 highest_seqno = highest_seqno.max(Some(item.seqno));
-                find_a_name.replay_item(wal_fragment_id, item);
+                recovery.replay_item(wal_fragment_id, item);
             }
             DecodedRecord::Full(batch) => {
                 highest_seqno = highest_seqno.max(Some(batch.batch_seqno));
 
                 for item in batch {
-                    find_a_name.replay_item(wal_fragment_id, item?);
+                    recovery.replay_item(wal_fragment_id, item?);
                 }
             }
         }
@@ -255,15 +247,15 @@ pub fn recover_wal(
     // NOTE: Replayed items now sit in memtables, so they count towards the write buffer
     db.supervisor
         .write_buffer_size
-        .allocate(find_a_name.replayed_bytes);
+        .allocate(recovery.replayed_bytes);
 
-    let replayed_count = find_a_name.replayed_count;
+    let replayed_count = recovery.replayed_count;
 
-    let watermarks = find_a_name.into_watermarks();
+    let watermarks = recovery.into_watermarks();
     log::trace!("WAL watermarks: {watermarks:?}");
 
     // IMPORTANT: Finish recovery
-    recovery.finish()?;
+    hwal_recovery.finish()?;
 
     // NOTE: The replayed items are in memtables now, so sealed fragments are kept until their
     // keyspaces are flushed; fragments that only contain flushed items are pruned right away
