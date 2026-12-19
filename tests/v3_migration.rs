@@ -1,3 +1,6 @@
+// NOTE: The v3 fixtures are LZ4-compressed
+#![cfg(feature = "lz4_flex_0")]
+
 use fjall::{Database, KeyspaceCreateOptions};
 use std::path::Path;
 use test_log::test;
