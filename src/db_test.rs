@@ -287,6 +287,40 @@ fn db_persist_takes_no_seqno() -> crate::Result<()> {
     Ok(())
 }
 
+/// A compaction or range drop that has nothing to do writes nothing to the manifest,
+/// so it must not take a seqno; it would be handed out again after a restart
+#[test]
+fn db_noop_install_takes_no_seqno() -> crate::Result<()> {
+    let folder = tempfile::tempdir()?;
+
+    let seqno_before = {
+        let db = Database::builder(&folder)
+            .worker_threads_unchecked(0)
+            .open()?;
+
+        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        tree.insert("a", "a", crate::DurabilityLevel::SyncAll)?;
+
+        let seqno_before = db.next_seqno();
+
+        tree.major_compact()?;
+        assert_eq!(seqno_before, db.next_seqno());
+
+        tree.drop_range::<&str, _>("x".."y")?;
+        assert_eq!(seqno_before, db.next_seqno());
+
+        seqno_before
+    };
+
+    let db = Database::builder(&folder)
+        .worker_threads_unchecked(0)
+        .open()?;
+
+    assert_eq!(seqno_before, db.next_seqno());
+
+    Ok(())
+}
+
 /// A v3 migration that crashed right before its last steps is run again.
 ///
 /// The first attempt already rotated the manifest (flushes rotate it once it is over

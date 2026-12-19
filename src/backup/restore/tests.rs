@@ -271,8 +271,8 @@ fn restore_backup_locks_restore_folder() -> crate::Result<()> {
     Ok(())
 }
 
-/// A seqno handed out without being written anywhere (here: a compaction with nothing to do)
-/// right before the backup: the restored database still continues with the source's seqnos
+/// A compaction with nothing to do right before the backup takes no seqno,
+/// and the restored database continues with the source's seqnos
 #[test]
 fn restore_backup_keeps_seqno_without_write() -> crate::Result<()> {
     let db_folder = tempfile::tempdir()?;
@@ -286,15 +286,16 @@ fn restore_backup_keeps_seqno_without_write() -> crate::Result<()> {
     db.keyspace("default", KeyspaceCreateOptions::default)?
         .insert("a", "1", Buffer)?;
 
-    // NOTE: Nothing to compact (an empty keyspace), but it still takes a seqno
+    // NOTE: Nothing to compact (an empty keyspace), so nothing is written to the manifest
     let before = db.next_seqno();
 
     db.keyspace("empty", KeyspaceCreateOptions::default)?
         .compact()?;
 
-    assert!(
-        db.next_seqno() > before,
-        "the no-op compaction should take a seqno",
+    assert_eq!(
+        before,
+        db.next_seqno(),
+        "the no-op compaction should not take a seqno",
     );
 
     let mut engine = Backup::open(backup_folder.path())?;

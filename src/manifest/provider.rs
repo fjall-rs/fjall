@@ -11,6 +11,7 @@ use crate::{keyspace::InternalKeyspaceId, manifest::Manifest};
 pub struct ManifestPersister<'a> {
     manifest: &'a mut Manifest,
     keyspace_id: InternalKeyspaceId,
+    has_persisted: bool,
 }
 
 impl<'a> ManifestPersister<'a> {
@@ -18,7 +19,15 @@ impl<'a> ManifestPersister<'a> {
         Self {
             manifest,
             keyspace_id,
+            has_persisted: false,
         }
+    }
+
+    /// Returns `true` if a version edit was persisted.
+    ///
+    /// If not, nothing was installed (e.g. there was nothing to compact).
+    pub fn has_persisted(&self) -> bool {
+        self.has_persisted
     }
 }
 
@@ -26,6 +35,8 @@ impl lsm_tree::VersionEditPersister for ManifestPersister<'_> {
     type Error = crate::Error;
 
     fn persist(&mut self, edit: &lsm_tree::VersionEdit) -> crate::Result<()> {
-        self.manifest.append(self.keyspace_id, edit)
+        self.manifest.append(self.keyspace_id, edit)?;
+        self.has_persisted = true;
+        Ok(())
     }
 }

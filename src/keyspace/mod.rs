@@ -253,12 +253,29 @@ impl Keyspace {
             return Err(crate::Error::Poisoned);
         }
 
-        let seqno = self.supervisor.seqno.next();
+        // NOTE: The seqno is only taken if something is installed (and not if e.g. there is
+        // nothing to compact), because only then it is written to the manifest; otherwise
+        // it would be handed out again after a restart
+        //
+        // Peeking is fine, because seqnos are only handed out while holding the ledger
+        let seqno = self.supervisor.seqno.get();
 
-        let result = install(&mut ledger.persister(self.id), seqno).inspect_err(|e| {
+        let mut persister = ledger.persister(self.id);
+
+        let result = install(&mut persister, seqno).inspect_err(|e| {
             log::error!("Installing a new version failed, which is a FATAL failure: {e:?}");
             self.is_poisoned.poison();
         })?;
+
+        if !persister.has_persisted() {
+            return Ok(result);
+        }
+
+        let taken_seqno = self.supervisor.seqno.next();
+        debug_assert_eq!(
+            seqno, taken_seqno,
+            "seqno was handed out without the ledger"
+        );
 
         self.supervisor.snapshot_tracker.publish(seqno);
 
