@@ -12,7 +12,9 @@ fn clear_recover_sealed() -> crate::Result<()> {
         assert_eq!(1, db.stats().wal_count());
 
         let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        let other = db.keyspace("other", KeyspaceCreateOptions::default)?;
         assert!(tree.is_empty()?);
+        assert!(other.is_empty()?);
 
         tree.insert("a", "a", crate::DurabilityLevel::Buffer)?;
         assert!(tree.contains_key("a")?);
@@ -23,9 +25,9 @@ fn clear_recover_sealed() -> crate::Result<()> {
         tree.flush(true)?;
         assert!(tree.is_empty()?);
 
-        db.rotate_wal()?;
+        other.insert("c", "c", crate::DurabilityLevel::Buffer)?;
 
-        // NOTE: The recovery below replays items from two WAL fragments
+        db.rotate_wal()?;
         assert_eq!(2, db.stats().wal_count());
 
         tree.insert("b", "a", crate::DurabilityLevel::Buffer)?;
@@ -36,9 +38,12 @@ fn clear_recover_sealed() -> crate::Result<()> {
         let db = Database::builder(&folder).open()?;
 
         let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        let other = db.keyspace("other", KeyspaceCreateOptions::default)?;
 
         assert!(!tree.contains_key("a")?);
         assert!(tree.contains_key("b")?);
+
+        assert!(other.contains_key("c")?);
     }
 
     Ok(())
