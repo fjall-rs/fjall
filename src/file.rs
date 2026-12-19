@@ -129,19 +129,9 @@ pub fn rewrite_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
     temp_file.as_file_mut().sync_all()?;
     persist_temp_file(temp_file, path)?;
 
-    // TODO: not sure why it fails on Windows...
-    #[cfg(not(target_os = "windows"))]
-    {
-        let file = std::fs::File::open(path)?;
-        file.sync_all()?;
-
-        #[expect(
-            clippy::expect_used,
-            reason = "files should always have a parent directory"
-        )]
-        let folder = path.parent().expect("should have parent folder");
-        fsync_directory(folder)?;
-    }
+    // NOTE: Needs a writable handle on Windows, see `fsync_file`
+    retry_transient_io(|| fsync_file(path))?;
+    fsync_directory(folder)?;
 
     Ok(())
 }
