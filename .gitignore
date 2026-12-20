@@ -24,6 +24,3 @@ mutants.out
 .directory
 
 .zellijsession
-
-# Test harness
-test_harness/crashes
