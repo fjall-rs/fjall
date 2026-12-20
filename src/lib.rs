@@ -107,7 +107,7 @@ pub(crate) fn assert_kv(k: &[u8], v: &[u8]) {
 
     assert!(
         v.len() <= crate::MAX_VALUE_LEN,
-        "values can be up to 1 GiB in length",
+        "Values can be up to 512 MiB long",
     );
 }
 
