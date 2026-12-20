@@ -92,6 +92,25 @@ macro_rules! fail_iter {
     };
 }
 
+/// The maximum supported key length
+pub const MAX_KEY_LEN: usize = 65_535; // u16::MAX
+
+/// The maximum supported value length
+pub const MAX_VALUE_LEN: usize = 512 * 1_024 * 1_024; // 512 MiB
+
+pub(crate) fn assert_kv(k: &[u8], v: &[u8]) {
+    assert!(!k.is_empty(), "key may not be empty");
+    assert!(
+        k.len() <= crate::MAX_KEY_LEN,
+        "keys can be up to 65'535 in length",
+    );
+
+    assert!(
+        v.len() <= crate::MAX_VALUE_LEN,
+        "values can be up to 1 GiB in length",
+    );
+}
+
 mod backup;
 mod batch;
 mod builder;

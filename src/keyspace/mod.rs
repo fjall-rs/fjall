@@ -1156,6 +1156,7 @@ impl Keyspace {
 
         let key = key.into();
         let value = value.into();
+        crate::assert_kv(&key, &value);
 
         let write_record = WriteRecord::new(WriteRecordPayload::Single(
             crate::batch::item::Item::new(self.clone(), key, value, lsm_tree::ValueType::Value),
@@ -1216,6 +1217,7 @@ impl Keyspace {
         }
 
         let key = key.into();
+        crate::assert_kv(&key, &[]);
 
         let write_record = WriteRecord::new(WriteRecordPayload::Single(
             crate::batch::item::Item::new_tombstone(self.clone(), key, false),
@@ -1288,6 +1290,7 @@ impl Keyspace {
         }
 
         let key = key.into();
+        crate::assert_kv(&key, &[]);
 
         let write_record = WriteRecord::new(WriteRecordPayload::Single(
             crate::batch::item::Item::new_tombstone(self.clone(), key, true),

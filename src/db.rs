@@ -790,8 +790,6 @@ impl Database {
                     db.supervisor.snapshot_tracker.publish(last_seqno);
                 }
 
-                log::warn!("Got keyspace info: {keyspace_info:#?}");
-
                 // TODO: use DB path for tree path, once v4 folder migration is done;
                 // make sure to also set path correctly when creating keyspaces
                 // TODO: and create folders on DB::create_new

@@ -49,16 +49,7 @@ impl std::fmt::Debug for Item {
 
 impl Item {
     pub fn new(keyspace: Keyspace, key: UserKey, value: UserValue, value_type: ValueType) -> Self {
-        assert!(!key.is_empty());
-
-        assert!(
-            u16::try_from(key.len()).is_ok(),
-            "Keys can be up to 65535 bytes long"
-        );
-        assert!(
-            value.len() <= MAX_VALUE_LEN,
-            "Values can be up to 512 MiB long"
-        );
+        crate::assert_kv(&key, &value);
 
         Self {
             keyspace,
@@ -69,12 +60,7 @@ impl Item {
     }
 
     pub fn new_tombstone(keyspace: Keyspace, key: UserKey, is_weak: bool) -> Self {
-        assert!(!key.is_empty());
-
-        assert!(
-            u16::try_from(key.len()).is_ok(),
-            "Keys can be up to 65535 bytes long"
-        );
+        crate::assert_kv(&key, &[]);
 
         Self {
             keyspace,

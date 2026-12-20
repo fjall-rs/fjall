@@ -257,6 +257,10 @@ impl BaseTransaction {
         key: K,
         value: V,
     ) {
+        let key = key.into();
+        let value = value.into();
+        crate::assert_kv(&key, &value);
+
         self.memtables
             .entry(keyspace.clone())
             .or_insert_with(|| Arc::new(Memtable::new(0)))
@@ -275,6 +279,9 @@ impl BaseTransaction {
     /// The key may be up to 65535 bytes long.
     /// Shorter keys result in better performance.
     pub(super) fn remove<K: Into<UserKey>>(&mut self, keyspace: &Keyspace, key: K) {
+        let key = key.into();
+        crate::assert_kv(&key, &[]);
+
         self.memtables
             .entry(keyspace.clone())
             .or_insert_with(|| Arc::new(Memtable::new(0)))
@@ -293,6 +300,9 @@ impl BaseTransaction {
     /// The key may be up to 65535 bytes long.
     /// Shorter keys result in better performance.
     pub(super) fn remove_weak<K: Into<UserKey>>(&mut self, keyspace: &Keyspace, key: K) {
+        let key = key.into();
+        crate::assert_kv(&key, &[]);
+
         self.memtables
             .entry(keyspace.clone())
             .or_insert_with(|| Arc::new(Memtable::new(0)))
