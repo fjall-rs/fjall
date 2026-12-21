@@ -417,6 +417,11 @@ impl Database {
     /// Will return `Err` if an IO error occurs.
     #[expect(clippy::needless_pass_by_value)]
     pub fn delete_keyspace(&self, handle: Keyspace) -> crate::Result<()> {
+        // IMPORTANT: Removing a keyspace publishes a visible seqno derived from the shared seqno counter.
+        // Hold the journal lock, so that no write batch is between taking its seqno and publishing it
+        // (otherwise snapshots could see part of that batch).
+        let _journal_lock = self.supervisor.journal.get_writer()?;
+
         self.meta_keyspace.remove_keyspace(&handle.name)?;
 
         handle
@@ -462,6 +467,24 @@ impl Database {
         create_options: impl FnOnce() -> KeyspaceCreateOptions,
     ) -> crate::Result<Keyspace> {
         assert!(is_valid_keyspace_name(name));
+
+        // Fast path: the keyspace exists already, no need to block writers
+        if let Some(keyspace) = self
+            .supervisor
+            .keyspaces
+            .read()
+            .expect("lock is poisoned")
+            .get(name)
+        {
+            log::trace!("Opening existing keyspace {name:?}");
+            return Ok(keyspace.clone());
+        }
+
+        // IMPORTANT: Creating a keyspace publishes a visible seqno derived from the shared seqno counter.
+        // Hold the journal lock, so that no write batch is between taking its seqno and publishing it
+        // (otherwise snapshots could see part of that batch). Lock order is journal -> keyspaces, like
+        // in `WriteBatch::commit`.
+        let _journal_lock = self.supervisor.journal.get_writer()?;
 
         let keyspaces = self.supervisor.keyspaces.write().expect("lock is poisoned");
 
