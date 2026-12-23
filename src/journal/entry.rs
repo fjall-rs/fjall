@@ -187,7 +187,12 @@ impl Entry {
 
                 let value = match compression {
                     CompressionType::None => {
-                        debug_assert_eq!(value_len, on_disk_value_len);
+                        // NOTE: The value len is redundant for uncompressed values, so if only that
+                        // is corrupt, the item is still readable (the batch checksum guards the rest)
+                        if value_len != on_disk_value_len {
+                            log::warn!("Journal item has mismatching value lengths: {value_len} != {on_disk_value_len}");
+                        }
+
                         Slice::from_reader(reader, on_disk_value_len as usize)?
                     }
 
@@ -259,6 +264,30 @@ mod tests {
         };
 
         let serialized_data = item.encode_into_vec();
+        let mut reader = &serialized_data[..];
+        let deserialized_item = Entry::decode_from(&mut reader)?;
+
+        assert_eq!(item, deserialized_item);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_deserialize_uncompressed_corrupt_value_len() -> crate::Result<()> {
+        let item = Entry::Item {
+            keyspace_id: 0,
+            key: vec![1, 2, 3].into(),
+            value: vec![7; 8].into(),
+            value_type: ValueType::Value,
+            compression: CompressionType::None,
+        };
+
+        let mut serialized_data = item.encode_into_vec();
+
+        // Value len is followed by the on-disk value len (4 bytes), key (3) and value (8)
+        let value_len_pos = serialized_data.len() - 8 - 3 - 4 - 4;
+        serialized_data[value_len_pos] ^= 1 << 6;
+
         let mut reader = &serialized_data[..];
         let deserialized_item = Entry::decode_from(&mut reader)?;
 
