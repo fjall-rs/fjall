@@ -25,33 +25,41 @@ fn reads_never_observe_a_partially_applied_batch() -> fjall::Result<()> {
     };
     commit(0)?;
 
-    let done = AtomicBool::new(false);
+    let writer_failed = AtomicBool::new(false);
 
     std::thread::scope(|scope| {
-        let writer = scope.spawn(|| {
-            let result = (1..5_000).try_for_each(commit);
-            done.store(true, Ordering::Release);
-            result
+        let reader = scope.spawn(|| -> fjall::Result<()> {
+            // Reading until many batches have gone by means the reads overlap the writes.
+            // "a" is read first, so "b" may only be newer than it, never older
+            while !writer_failed.load(Ordering::Acquire) && number(ks.get("a")?) < 1_000 {
+                let a = number(ks.get("a")?);
+                assert!(number(ks.get("b")?) >= a, "get");
+
+                let a = number(ks.get("a")?);
+                let b = ks.range("b"..="b").next().expect("should exist").value()?;
+                assert!(number(Some(b)) >= a, "range");
+
+                let a = number(ks.get("a")?);
+                let b = ks.prefix("b").next().expect("should exist").value()?;
+                assert!(number(Some(b)) >= a, "prefix");
+
+                let a = number(ks.get("a")?);
+                let b = ks.last_key_value().expect("should exist").value()?;
+                assert!(number(Some(b)) >= a, "last_key_value");
+            }
+            Ok(())
         });
 
-        // "a" is read first, so "b" may only be newer than it, never older
-        while !done.load(Ordering::Acquire) {
-            let a = number(ks.get("a")?);
-            assert!(number(ks.get("b")?) >= a, "get");
-
-            let a = number(ks.get("a")?);
-            let b = ks.range("b"..="b").next().expect("should exist").value()?;
-            assert!(number(Some(b)) >= a, "range");
-
-            let a = number(ks.get("a")?);
-            let b = ks.prefix("b").next().expect("should exist").value()?;
-            assert!(number(Some(b)) >= a, "prefix");
-
-            let a = number(ks.get("a")?);
-            let b = ks.last_key_value().expect("should exist").value()?;
-            assert!(number(Some(b)) >= a, "last_key_value");
+        // Writes until the reader is done, so it cannot finish before the reader starts
+        let mut n = 1;
+        while !reader.is_finished() {
+            if let Err(e) = commit(n) {
+                writer_failed.store(true, Ordering::Release);
+                return Err(e);
+            }
+            n += 1;
         }
 
-        writer.join().expect("writer should not panic")
+        reader.join().expect("reader should not panic")
     })
 }
