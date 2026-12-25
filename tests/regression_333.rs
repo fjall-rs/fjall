@@ -59,6 +59,16 @@ fn torn_rounds(db: &Database, a: &Keyspace, b: &Keyspace) -> fjall::Result<Optio
         .map(|other| (rounds[0], *other)))
 }
 
+/// Tells the threads to stop when dropped, so that a panic in the checking
+/// loop fails the test instead of leaving the scope waiting for them.
+struct StopOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 /// Runs two writers committing batches, `background` in a third thread, and
 /// takes snapshots in this one until one of them is torn.
 fn run(
@@ -74,6 +84,7 @@ fn run(
     let round = AtomicU64::new(0);
 
     let result = std::thread::scope(|scope| {
+        let stop_on_exit = StopOnDrop(&stop);
         let mut threads = Vec::new();
 
         for _ in 0..2 {
@@ -99,7 +110,7 @@ fn run(
             }
         }
 
-        stop.store(true, Ordering::Release);
+        drop(stop_on_exit);
         for thread in threads {
             thread.join().expect("thread should not panic")?;
         }
