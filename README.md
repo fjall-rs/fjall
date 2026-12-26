@@ -175,9 +175,9 @@ This is trivially serializable because it _literally_ serializes write transacti
 
 ## Feature flags
 
-### lz4_flex_0
+### lz4_flex_1
 
-Allows using `LZ4` compression, powered by [`lz4_flex`](https://github.com/PSeitz/lz4_flex) 0.x.
+Allows using `LZ4` compression, powered by [`lz4_flex`](https://github.com/PSeitz/lz4_flex) 1.x.
 
 *Enabled by default.*
 

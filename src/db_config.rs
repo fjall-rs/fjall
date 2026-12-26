@@ -134,10 +134,10 @@ impl Config {
             wal_rotation_threshold: /* 64 MiB */ 64 * 1_024 * 1_024,
             wal_preallocation_bytes: /* 64 MiB */ 64 * 1_024 * 1_024,
 
-            #[cfg(not(feature = "lz4_flex_0"))]
+            #[cfg(not(feature = "lz4_flex_1"))]
             wal_compression_type: CompressionType::None,
 
-            #[cfg(feature = "lz4_flex_0")]
+            #[cfg(feature = "lz4_flex_1")]
             wal_compression_type: CompressionType::Lz4,
 
             wal_compression_threshold: 4_096,

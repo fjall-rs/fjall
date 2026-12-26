@@ -69,7 +69,7 @@ fn decode_item<R: Read>(reader: &mut R, batch_seqno: SeqNo) -> crate::Result<Dec
         match compression {
             CompressionType::None => UserValue::from_reader(reader, value_len)?,
 
-            #[cfg(feature = "lz4_flex_0")]
+            #[cfg(feature = "lz4_flex_1")]
             CompressionType::Lz4 => {
                 let compressed_value_len = reader.read_u32_varint()? as usize;
 
@@ -79,12 +79,11 @@ fn decode_item<R: Read>(reader: &mut R, batch_seqno: SeqNo) -> crate::Result<Dec
                 let mut uncompressed_value = unsafe { UserValue::builder_unzeroed(value_len) };
 
                 let uncompressed_len =
-                    lz4_flex::decompress_into(&compressed_value, &mut uncompressed_value).map_err(
-                        |e| {
+                    lz4_flex::block::decompress_into(&compressed_value, &mut uncompressed_value)
+                        .map_err(|e| {
                             log::error!("LZ4 decompression failed: {e}");
                             crate::Error::Decompress(CompressionType::Lz4)
-                        },
-                    )?;
+                        })?;
 
                 if uncompressed_len != uncompressed_value.len() {
                     log::error!("Decompressed size does not match expected value size");
@@ -314,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "lz4_flex_0")]
+    #[cfg(feature = "lz4_flex_1")]
     fn wal_kv_coding_roundtrip_compressed_lz4() -> crate::Result<()> {
         use lsm_tree::CompressionType::Lz4;
 

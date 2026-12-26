@@ -73,10 +73,10 @@ impl Encoder {
 
         if uncompressed_val_len > 0 {
             let val = match self.compression {
-                #[cfg(feature = "lz4_flex_0")]
+                #[cfg(feature = "lz4_flex_1")]
                 CompressionType::Lz4 if uncompressed_val_len >= self.compression_threshold => {
                     self.compression.encode_into(&mut self.buf)?;
-                    let compressed = lz4_flex::compress(val);
+                    let compressed = lz4_flex::block::compress(val);
 
                     #[expect(clippy::cast_possible_truncation, reason = "limit in lsm-tree")]
                     self.buf.write_u32_varint(compressed.len() as u32)?;

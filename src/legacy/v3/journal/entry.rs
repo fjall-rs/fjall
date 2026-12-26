@@ -57,9 +57,9 @@ pub fn serialize_marker_item<W: Write>(
     let compressed_value = match compression {
         CompressionType::None => std::borrow::Cow::Borrowed(value),
 
-        #[cfg(feature = "lz4_flex_0")]
+        #[cfg(feature = "lz4_flex_1")]
         CompressionType::Lz4 => {
-            let compressed = lz4_flex::compress(value);
+            let compressed = lz4_flex::block::compress(value);
             std::borrow::Cow::Owned(compressed)
         }
     };
@@ -194,7 +194,7 @@ impl Entry {
                         UserValue::from_reader(reader, on_disk_value_len as usize)?
                     }
 
-                    #[cfg(feature = "lz4_flex_0")]
+                    #[cfg(feature = "lz4_flex_1")]
                     CompressionType::Lz4 => {
                         let compressed_value =
                             UserValue::from_reader(reader, on_disk_value_len as usize)?;
@@ -202,7 +202,7 @@ impl Entry {
                         #[expect(unsafe_code)]
                         let mut value = unsafe { UserValue::builder_unzeroed(value_len as usize) };
 
-                        let size = lz4_flex::decompress_into(&compressed_value, &mut value)
+                        let size = lz4_flex::block::decompress_into(&compressed_value, &mut value)
                             .map_err(|e| {
                                 log::error!("LZ4 decompression failed: {e}");
                                 crate::Error::Decompress(CompressionType::Lz4)

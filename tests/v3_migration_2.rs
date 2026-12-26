@@ -1,5 +1,5 @@
 // NOTE: The v3 fixtures are LZ4-compressed
-#![cfg(feature = "lz4_flex_0")]
+#![cfg(feature = "lz4_flex_1")]
 
 use fjall::{Database, KeyspaceCreateOptions, KvSeparationOptions};
 use std::path::Path;
@@ -311,7 +311,7 @@ fn v3_migration_file_names() -> fjall::Result<()> {
 ///
 /// NOTE: The journal is 528 bytes, so the big values really are compressed
 #[test]
-#[cfg(feature = "lz4_flex_0")]
+#[cfg(feature = "lz4_flex_1")]
 fn v3_migration_journal_compression() -> fjall::Result<()> {
     fn big(byte: u8, len: usize) -> Vec<u8> {
         (0..len)
