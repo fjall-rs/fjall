@@ -3,8 +3,8 @@
 // (found in the LICENSE-* files in the repository)
 
 use crate::{
-    batch::item::Item, snapshot_nonce::SnapshotNonce, Database, Guard, HashMap, Iter, Keyspace,
-    OwnedWriteBatch, PersistMode, Readable,
+    batch::item::Item, snapshot_nonce::SnapshotNonce, Database, DurabilityLevel, Guard, HashMap,
+    Iter, Keyspace, OwnedWriteBatch, Readable,
 };
 use lsm_tree::{AbstractTree, InternalValue, Memtable, SeqNo, UserKey, UserValue};
 use std::{ops::RangeBounds, sync::Arc};
@@ -29,8 +29,9 @@ pub(super) struct BaseTransaction {
     /// The snapshot, for repeatable reads
     pub(crate) nonce: SnapshotNonce,
 
-    /// Durability level used, see [`PersistMode`].
-    pub(crate) durability: Option<PersistMode>,
+    /// Durability level used, see [`DurabilityLevel`].
+    ///
+    /// Default = [`DurabilityLevel::Buffer`]
 
     /// Current sequence number
     ///
@@ -163,16 +164,8 @@ impl BaseTransaction {
             db,
             memtables: HashMap::default(),
             nonce,
-            durability: None,
             seqno: 0x8000_0000_0000_0000,
         }
-    }
-
-    /// Sets the durability level.
-    #[must_use]
-    pub(super) fn durability(mut self, mode: Option<PersistMode>) -> Self {
-        self.durability = mode;
-        self
     }
 
     /// Removes an item and returns its value if it existed.
@@ -254,7 +247,7 @@ impl BaseTransaction {
 
     /// Inserts a key-value pair into the keyspace.
     ///
-    /// Keys may be up to 65536 bytes long, values up to 2^32 bytes.
+    /// Keys may be up to 65535 bytes long, values up to 512 MiB.
     /// Shorter keys and values result in better performance.
     ///
     /// If the key already exists, the item will be overwritten.
@@ -264,6 +257,10 @@ impl BaseTransaction {
         key: K,
         value: V,
     ) {
+        let key = key.into();
+        let value = value.into();
+        crate::assert_kv(&key, &value);
+
         self.memtables
             .entry(keyspace.clone())
             .or_insert_with(|| Arc::new(Memtable::new(0)))
@@ -279,9 +276,12 @@ impl BaseTransaction {
 
     /// Removes an item from the keyspace.
     ///
-    /// The key may be up to 65536 bytes long.
+    /// The key may be up to 65535 bytes long.
     /// Shorter keys result in better performance.
     pub(super) fn remove<K: Into<UserKey>>(&mut self, keyspace: &Keyspace, key: K) {
+        let key = key.into();
+        crate::assert_kv(&key, &[]);
+
         self.memtables
             .entry(keyspace.clone())
             .or_insert_with(|| Arc::new(Memtable::new(0)))
@@ -297,9 +297,12 @@ impl BaseTransaction {
     /// This may cause older versions of the value to be resurrected, so it should
     /// only be used and preferred in scenarios where a key is only ever written once.
     ///
-    /// The key may be up to 65536 bytes long.
+    /// The key may be up to 65535 bytes long.
     /// Shorter keys result in better performance.
     pub(super) fn remove_weak<K: Into<UserKey>>(&mut self, keyspace: &Keyspace, key: K) {
+        let key = key.into();
+        crate::assert_kv(&key, &[]);
+
         self.memtables
             .entry(keyspace.clone())
             .or_insert_with(|| Arc::new(Memtable::new(0)))
@@ -308,21 +311,8 @@ impl BaseTransaction {
         self.seqno += 1;
     }
 
-    /// Commits the transaction.
-    ///
-    /// # Errors
-    ///
-    /// Will return `Err` if an IO error occurs.
-    pub(super) fn commit(self) -> crate::Result<()> {
-        // skip all the logic if no keys were written to
-        if self.memtables.is_empty() {
-            return Ok(());
-        }
-
-        // TODO: instead of using batch, write batch::commit as a generic function that takes
-        // a impl Iterator<BatchItem>
-        // that way, we don't have to move the memtable(s) into the batch first to commit
-        let mut batch = OwnedWriteBatch::new(self.db).durability(self.durability);
+    pub(crate) fn into_batch(self) -> (crate::OwnedWriteBatch, SnapshotNonce) {
+        let mut batch = OwnedWriteBatch::new(self.db);
 
         for (keyspace, memtable) in self.memtables {
             let mut prev_key: Option<UserKey> = None;
@@ -337,15 +327,31 @@ impl BaseTransaction {
                 batch.data.push(Item::new(
                     keyspace.clone(),
                     item.key.user_key.clone(),
-                    item.value.clone(),
+                    item.value,
                     item.key.value_type,
                 ));
 
-                prev_key = Some(item.key.user_key.clone());
+                prev_key = Some(item.key.user_key);
             }
         }
 
-        batch.commit()?;
+        (batch, self.nonce)
+    }
+
+    /// Commits the transaction.
+    ///
+    /// # Errors
+    ///
+    /// Will return `Err` if an IO error occurs.
+    pub(super) fn commit(self, durability: DurabilityLevel) -> crate::Result<()> {
+        // skip all the logic if no keys were written to
+        if self.memtables.is_empty() {
+            return Ok(());
+        }
+
+        // NOTE: Hold the snapshot nonce until the end of the function
+        let (batch, _nonce) = self.into_batch();
+        batch.commit(durability)?;
 
         Ok(())
     }
@@ -360,6 +366,7 @@ impl BaseTransaction {
 mod tests {
     use crate::{
         tx::{single_writer::SingleWriterTxKeyspace, write_tx::BaseTransaction},
+        DurabilityLevel::Buffer,
         KeyspaceCreateOptions, SingleWriterTxDatabase,
     };
     use tempfile::TempDir;
@@ -385,7 +392,9 @@ mod tests {
     fn update_fetch() -> Result<(), Box<dyn std::error::Error>> {
         let env = setup()?;
 
-        env.tree.insert([2u8], [20u8])?;
+        env.tree
+            .inner()
+            .insert([2u8], [20u8], crate::DurabilityLevel::Buffer)?;
 
         let mut tx = BaseTransaction::new(
             env.db.inner.clone(),
@@ -397,7 +406,7 @@ mod tests {
         })?;
 
         assert_eq!(new, Some([25u8].into()));
-        tx.commit()?;
+        tx.commit(Buffer)?;
 
         Ok(())
     }

@@ -1,4 +1,5 @@
-use fjall::{OptimisticTxDatabase, PersistMode, Readable};
+use fjall::{DurabilityLevel, OptimisticTxDatabase, Readable};
+use fjall::DurabilityLevel::Buffer;
 use std::path::Path;
 
 const LIMIT: u64 = 100;
@@ -10,7 +11,11 @@ fn main() -> fjall::Result<()> {
 
     let counters = db.keyspace("counters", fjall::KeyspaceCreateOptions::default)?;
 
-    counters.insert("c1", 0_u64.to_be_bytes())?;
+    {
+        let mut tx = db.write_tx()?;
+        tx.insert(&counters, "c1", 0_u64.to_be_bytes());
+        tx.commit(Buffer)?.expect("blind write should not conflict");
+    }
 
     let workers = (0_u8..4)
         .map(|idx| {
@@ -38,7 +43,7 @@ fn main() -> fjall::Result<()> {
                     let next = prev + 1;
 
                     write_tx.insert(&counters, "c1", next.to_be_bytes());
-                    write_tx.commit()?.ok();
+                    write_tx.commit(Buffer)?.ok();
 
                     println!("worker {idx} incremented to {next}");
 
@@ -53,7 +58,7 @@ fn main() -> fjall::Result<()> {
         worker.join().unwrap()?;
     }
 
-    assert_eq!(&*counters.get("c1").unwrap().unwrap(), LIMIT.to_be_bytes());
+    assert_eq!(&*db.read_tx().get(&counters, "c1").unwrap().unwrap(), LIMIT.to_be_bytes());
 
     Ok(())
 }

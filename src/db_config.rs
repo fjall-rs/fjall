@@ -27,8 +27,8 @@ pub struct Config {
     /// Descriptor table that will be shared between keyspaces
     pub(crate) descriptor_table: Option<Arc<DescriptorTable>>,
 
-    /// Max size of all journals in bytes
-    pub(crate) max_journaling_size_in_bytes: u64, // TODO: should be configurable during runtime: AtomicU64
+    /// Maximum size of the WAL in bytes
+    pub(crate) max_wal_size_in_bytes: u64, // TODO: should be configurable during runtime: AtomicU64
 
     /// Max size of all active memtables
     ///
@@ -36,22 +36,58 @@ pub struct Config {
     /// many (possibly inactive) keyspaces.
     pub(crate) max_write_buffer_size_in_bytes: Option<u64>, // TODO: should be configurable during runtime: AtomicU64
 
-    pub(crate) manual_journal_persist: bool,
-
-    /// Disables write stalls & halts (for deterministic testing, without background workers)
-    #[doc(hidden)]
-    pub(crate) disable_write_stalls: bool,
-
     /// Number of concurrent worker threads
     pub(crate) worker_threads: usize,
 
-    pub(crate) journal_compression_type: CompressionType,
+    #[doc(hidden)]
+    pub(crate) write_pipeline_leader_capacity: usize,
 
-    pub(crate) journal_compression_threshold: usize,
+    /// If `true`, writes are never stalled or halted (L0 run count, sealed memtables)
+    ///
+    /// Used for deterministic testing without background workers, where
+    /// flushes and compactions are run manually.
+    #[doc(hidden)]
+    pub(crate) disable_write_stalls: bool,
 
-    // pub(crate) journal_recovery_mode: RecoveryMode,
-    //
-    pub(crate) compaction_filter_factory_assigner: Option<CompactionFilterAssigner>,
+    /// The DB manifest is rotated (a snapshot is written into a new fragment)
+    /// once its active fragment is larger than this
+    ///
+    /// Default = 4 MiB
+    #[doc(hidden)]
+    pub(crate) manifest_rotation_threshold: u64,
+
+    /// The WAL is rotated (sealed, and continued in a new fragment) once its
+    /// active fragment is larger than this, so flushed fragments can be pruned.
+    ///
+    /// Default = 64 MiB
+    #[doc(hidden)]
+    pub(crate) wal_rotation_threshold: u64,
+
+    /// New WAL fragments are preallocated (file size is set) to this many bytes,
+    /// so syncing small writes does not have to update the file size every time.
+    ///
+    /// 0 = no preallocation
+    ///
+    /// Default = 64 MiB
+    #[doc(hidden)]
+    pub(crate) wal_preallocation_bytes: u64,
+
+    /// Write-ahead log value compression
+    ///
+    /// See `wal_compression_threshold`.
+    ///
+    /// Default = Lz4, if available; otherwise None
+    pub(crate) wal_compression_type: CompressionType,
+
+    /// Value size threshold in write-ahead log
+    ///
+    /// Values equal or larger the threshold are compressed
+    ///
+    /// Default = 4 KiB
+    pub(crate) wal_compression_threshold: u32,
+
+    /// Asked in the order they were added, see [`Config::compaction_filter_factory`]
+    pub(crate) compaction_filter_assigners: Vec<CompactionFilterAssigner>,
 }
 
 const DEFAULT_CPU_CORES: usize = 4;
@@ -68,6 +104,18 @@ fn get_open_file_limit() -> usize {
 }
 
 impl Config {
+    /// Returns the compaction filter factory of a keyspace.
+    ///
+    /// The assigners are asked in the order they were added; the first match wins.
+    pub(crate) fn compaction_filter_factory(
+        &self,
+        keyspace: &str,
+    ) -> Option<Arc<dyn lsm_tree::compaction::filter::Factory>> {
+        self.compaction_filter_assigners
+            .iter()
+            .find_map(|f| f(keyspace))
+    }
+
     /// Creates a new configuration
     pub fn new(path: &Path) -> Self {
         let queried_cores = std::thread::available_parallelism().map(usize::from);
@@ -78,23 +126,25 @@ impl Config {
             clean_path_on_drop: false,
             descriptor_table: Some(Arc::new(DescriptorTable::new(get_open_file_limit()))),
             max_write_buffer_size_in_bytes: None,
-            max_journaling_size_in_bytes: /* 512 MiB */ 512 * 1_024 * 1_024,
+            max_wal_size_in_bytes: /* 512 MiB */ 512 * 1_024 * 1_024,
             worker_threads,
-            // journal_recovery_mode: RecoveryMode::default(),
-            manual_journal_persist: false,
+            write_pipeline_leader_capacity: 1_000_000,
             disable_write_stalls: false,
+            manifest_rotation_threshold: /* 4 MiB */ 4 * 1_024 * 1_024,
+            wal_rotation_threshold: /* 64 MiB */ 64 * 1_024 * 1_024,
+            wal_preallocation_bytes: /* 64 MiB */ 64 * 1_024 * 1_024,
 
-            #[cfg(not(feature = "lz4"))]
-            journal_compression_type: CompressionType::None,
+            #[cfg(not(feature = "lz4_flex_1"))]
+            wal_compression_type: CompressionType::None,
 
-            #[cfg(feature = "lz4")]
-            journal_compression_type: CompressionType::Lz4,
+            #[cfg(feature = "lz4_flex_1")]
+            wal_compression_type: CompressionType::Lz4,
 
-            journal_compression_threshold: 4_096,
+            wal_compression_threshold: 4_096,
 
-            cache: Arc::new(Cache::with_capacity_bytes(/* 32 MiB */ 32 * 1_024 * 1_024)),
+            cache: Arc::new(Cache::with_capacity_bytes(/* 64 MiB */ 64 * 1_024 * 1_024)),
 
-            compaction_filter_factory_assigner: None,
+            compaction_filter_assigners: Vec::new(),
         }
     }
 }

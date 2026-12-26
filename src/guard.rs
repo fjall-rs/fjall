@@ -18,12 +18,12 @@ impl Guard {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("abc", "my_value")?;
+    /// tree.insert("abc", "my_value", DurabilityLevel::Buffer)?;
     ///
     /// let (k,v) = tree.prefix("a")
     ///     .next()
@@ -51,12 +51,12 @@ impl Guard {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "my_value")?;
+    /// tree.insert("a", "my_value", DurabilityLevel::Buffer)?;
     ///
     /// let (k,v) = tree.prefix("a")
     ///     .next()
@@ -81,12 +81,12 @@ impl Guard {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "my_value")?;
+    /// tree.insert("a", "my_value", DurabilityLevel::Buffer)?;
     ///
     /// let item = tree.prefix("a").next().unwrap().key()?;
     /// assert_eq!(b"a", &*item);
@@ -106,12 +106,12 @@ impl Guard {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "my_value")?;
+    /// tree.insert("a", "my_value", DurabilityLevel::Buffer)?;
     ///
     /// let item = tree.prefix("a").next().unwrap().size()?;
     /// assert_eq!(8, item);
@@ -131,12 +131,12 @@ impl Guard {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{Database, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, Database, KeyspaceCreateOptions};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = Database::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "my_value")?;
+    /// tree.insert("a", "my_value", DurabilityLevel::Buffer)?;
     ///
     /// let item = tree.prefix("a").next().unwrap().value()?;
     /// assert_eq!(b"my_value", &*item);

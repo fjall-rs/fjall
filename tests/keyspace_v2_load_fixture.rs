@@ -23,7 +23,7 @@ fn db_load_v2_corrupt_journal() -> fjall::Result<()> {
 
     matches!(
         result,
-        Err(fjall::Error::JournalRecovery(
+        Err(fjall::Error::LegacyJournalRecovery(
             JournalRecoveryError::ChecksumMismatch
         )),
     );

@@ -1,3 +1,4 @@
+use fjall::DurabilityLevel::Buffer;
 use fjall::{Database, Guard, Keyspace, UserKey, UserValue};
 use serde::{Deserialize, Serialize};
 
@@ -63,7 +64,7 @@ impl SongDatabase {
 
     pub fn insert(&self, song: &Song) -> fjall::Result<()> {
         let serialized: Vec<u8> = song.into();
-        self.tree.insert(&song.id, serialized)
+        self.tree.insert(&song.id, serialized, Buffer)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = fjall::Result<Song>> + '_ {
@@ -126,7 +127,7 @@ fn main() -> fjall::Result<()> {
                 song_db.insert(item_to_insert)?;
             }
         }
-        db.persist(fjall::PersistMode::SyncAll)?;
+        db.persist(fjall::DurabilityLevel::SyncAll)?;
 
         assert_eq!(items.len(), song_db.len()?);
     }
