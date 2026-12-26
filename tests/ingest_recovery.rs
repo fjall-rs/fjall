@@ -107,3 +107,30 @@ fn ingest_after_write_recover() -> fjall::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn ingest_table_target_size() -> fjall::Result<()> {
+    let path = tempfile::tempdir()?;
+
+    let db = Database::builder(&path).open()?;
+
+    let big = db.keyspace("big", Default::default)?;
+    let small = db.keyspace("small", Default::default)?;
+
+    let mut big_ingestion = big.start_ingestion()?;
+    let mut small_ingestion = small.start_ingestion()?.with_table_target_size(16_000);
+
+    for i in 0..10_000u32 {
+        big_ingestion.write(i.to_be_bytes(), i.to_string())?;
+        small_ingestion.write(i.to_be_bytes(), i.to_string())?;
+    }
+
+    big_ingestion.finish()?;
+    small_ingestion.finish()?;
+
+    assert_eq!(1, big.table_count());
+    assert!(small.table_count() > 1);
+    assert_eq!(10_000, small.len()?);
+
+    Ok(())
+}

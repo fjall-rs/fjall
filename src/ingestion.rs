@@ -41,6 +41,15 @@ impl<'a> Ingestion<'a> {
         })
     }
 
+    /// Sets the target size of the written tables.
+    ///
+    /// Default = 64 MiB
+    #[must_use]
+    pub fn with_table_target_size(mut self, bytes: u64) -> Self {
+        self.inner = self.inner.with_table_target_size(bytes);
+        self
+    }
+
     pub fn write<K: Into<UserKey>, V: Into<UserValue>>(
         &mut self,
         key: K,
