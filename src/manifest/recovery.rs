@@ -1,7 +1,10 @@
 use crate::{
     keyspace::InternalKeyspaceId,
     legacy::watermark::LegacyWatermark,
-    manifest::{DbEditRecord, Manifest},
+    manifest::{
+        coding::{RECORD_DB_EDIT, RECORD_KEYSPACE_VERSION_EDIT, RECORD_KEYSPACE_VERSION_EDITS},
+        DbEditRecord, Manifest,
+    },
     recovery::{KeyspaceInfo, MetaKeyspaceInfo},
     HashMap,
 };
@@ -12,6 +15,7 @@ use varint_rs::VarintReader;
 pub struct RecoveryResult {
     pub keyspace_info: MetaKeyspaceInfo,
     pub keyspace_versions: HashMap<InternalKeyspaceId, lsm_tree::RawVersionData>,
+
     /// `None` if the manifest has no versions yet
     pub highest_seqno: Option<SeqNo>,
 
@@ -78,14 +82,16 @@ pub fn recover_db_manifest(manifest: &mut Manifest) -> crate::Result<RecoveryRes
         let bytes = wal_record.payload();
         let reader = &mut &bytes[..];
 
-        // TODO: remove magic numbers
-        let keyspace_id = match reader.read_u8()? {
-            0 => None,
-            1 => Some(reader.read_u64_varint()?),
+        // NOTE: A record with the version edits of multiple keyspaces is applied as a whole
+        let version_edit_count = match reader.read_u8()? {
+            RECORD_DB_EDIT => None,
+            RECORD_KEYSPACE_VERSION_EDIT => Some(1),
+            RECORD_KEYSPACE_VERSION_EDITS => Some(reader.read_u32_varint()?),
             _ => unreachable!(),
         };
 
-        if let Some(keyspace_id) = keyspace_id {
+        for _ in 0..version_edit_count.unwrap_or(0) {
+            let keyspace_id = reader.read_u64_varint()?;
             let version_edit = lsm_tree::VersionEdit::decode_from(reader)?;
 
             // NOTE: Every file added since the last snapshot is in an add record, even if it is
@@ -128,7 +134,9 @@ pub fn recover_db_manifest(manifest: &mut Manifest) -> crate::Result<RecoveryRes
                     state.apply(&version_edit);
                     state
                 });
-        } else {
+        }
+
+        if version_edit_count.is_none() {
             let edit_count = reader.read_u32_varint()?;
 
             for _ in 0..edit_count {

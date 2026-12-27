@@ -19,7 +19,7 @@ use crate::{
     file::rewrite_atomic,
     keyspace::InternalKeyspaceId,
     manifest::{
-        coding::{encode_db_edit, encode_keyspace_version_edit},
+        coding::{encode_db_edit, encode_keyspace_version_edits},
         recovery::{recover_db_manifest, RecoveryResult},
         writer::FragmentWriter,
     },
@@ -253,8 +253,22 @@ impl Manifest {
         version_edit: &lsm_tree::VersionEdit,
     ) -> crate::Result<()> {
         log::trace!("Appending version edit {version_edit:#?} for keyspace #{keyspace_id}");
+        self.inner.append(&encode_keyspace_version_edits(&[(
+            keyspace_id,
+            version_edit,
+        )])?)?;
+        self.sync()
+    }
+
+    /// Appends the version edits of multiple keyspaces as one record,
+    /// so either all of them are applied, or none.
+    pub(crate) fn append_multi(
+        &mut self,
+        version_edits: &[(InternalKeyspaceId, &lsm_tree::VersionEdit)],
+    ) -> crate::Result<()> {
+        log::trace!("Appending version edits {version_edits:#?}");
         self.inner
-            .append(&encode_keyspace_version_edit(keyspace_id, version_edit)?)?;
+            .append(&encode_keyspace_version_edits(version_edits)?)?;
         self.sync()
     }
 

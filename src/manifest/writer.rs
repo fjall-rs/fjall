@@ -2,7 +2,7 @@
 // This source code is licensed under both the Apache 2.0 and MIT License
 // (found in the LICENSE-* files in the repository)
 
-use super::coding::{encode_db_edit, encode_keyspace_version_edit};
+use super::coding::{encode_db_edit, encode_keyspace_version_edits};
 use crate::{keyspace::InternalKeyspaceId, manifest::DbEditRecord};
 
 /// Receives the records of a manifest snapshot, see [`crate::supervisor::Supervisor::write_manifest_snapshot`]
@@ -37,8 +37,10 @@ impl ManifestWriter for FragmentWriter<'_> {
         keyspace_id: InternalKeyspaceId,
         version_edit: &lsm_tree::VersionEdit,
     ) -> crate::Result<()> {
-        self.0
-            .append(&encode_keyspace_version_edit(keyspace_id, version_edit)?)?;
+        self.0.append(&encode_keyspace_version_edits(&[(
+            keyspace_id,
+            version_edit,
+        )])?)?;
         Ok(())
     }
 }
