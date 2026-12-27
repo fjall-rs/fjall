@@ -154,6 +154,9 @@ jobs:
           RUST_LOG: trace
       - name: Run tests
         run: cargo nextest run --features lz4_flex_1
+      - name: Run unit tests without default features
+        if: matrix.rust_version == 'stable' && matrix.os == 'ubuntu-latest'
+        run: cargo test --no-default-features --lib
       - name: Run doc tests
         run: cargo test --doc
   codecov:
