@@ -262,3 +262,67 @@ fn create_backup_of_poisoned_db_fails() -> crate::Result<()> {
 
     Ok(())
 }
+
+/// After a failed backup, the folder may not match what the engine knows
+/// (e.g. files it already copied), so the engine has to be reopened
+#[test]
+fn create_backup_failure_poisons_engine() -> crate::Result<()> {
+    let db_folder = tempfile::tempdir()?;
+    let backup_folder = tempfile::tempdir()?;
+    let restore_folder = tempfile::tempdir()?;
+    let backups = backup_folder.path();
+
+    let db = Database::builder(db_folder.path())
+        .worker_threads_unchecked(0)
+        .open()?;
+
+    let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+    tree.insert("a", "1", Buffer)?;
+    tree.flush(true)?;
+
+    let mut engine = Backup::open(backups)?;
+    assert_eq!(1, engine.create_backup(&db, BackupMode::KeepLogs)?);
+
+    tree.insert("b", "2", Buffer)?;
+    tree.flush(true)?;
+
+    // NOTE: A file instead of the tables folder, so the new table can't be copied
+    let tables = backups.join(SHARED_FOLDER).join(TABLES_FOLDER);
+    let moved_tables = backups.join(SHARED_FOLDER).join("moved");
+    std::fs::rename(&tables, &moved_tables)?;
+    std::fs::write(&tables, "")?;
+
+    assert!(matches!(
+        engine.create_backup(&db, BackupMode::KeepLogs),
+        Err(crate::Error::Io(_)),
+    ));
+
+    std::fs::remove_file(&tables)?;
+    std::fs::rename(&moved_tables, &tables)?;
+
+    assert!(matches!(
+        engine.create_backup(&db, BackupMode::KeepLogs),
+        Err(crate::Error::Poisoned),
+    ));
+    assert!(matches!(
+        engine.remove_backup(1),
+        Err(crate::Error::Poisoned),
+    ));
+    assert!(matches!(
+        engine.prune_old_backups(0),
+        Err(crate::Error::Poisoned),
+    ));
+    assert!(matches!(
+        engine.restore_backup(1, restore_folder.path()),
+        Err(crate::Error::Poisoned),
+    ));
+    assert!(!db.supervisor.ledger()?.wal.is_pinned());
+
+    drop(engine);
+
+    let mut engine = Backup::open(backups)?;
+    assert_eq!(1, engine.backups().len());
+    assert_eq!(2, engine.create_backup(&db, BackupMode::KeepLogs)?);
+
+    Ok(())
+}

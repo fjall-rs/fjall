@@ -7,7 +7,7 @@ use crate::{
     file::{fsync_directory, remove_dir_all_if_exists, BLOBS_FOLDER, TABLES_FOLDER},
     file_resolver::KeyspaceFileResolver,
     keyspace::InternalKeyspaceId,
-    manifest::{DbEditRecord, Manifest, ManifestWriter},
+    manifest::{DbEditRecord, Manifest, ManifestWriter, CURRENT_VERSION_MARKER},
     Database,
 };
 use lsm_tree::{AbstractTree, EditRecord, FileResolver};
@@ -89,8 +89,18 @@ impl Backup {
     ///
     /// # Errors
     ///
-    /// Returns an error if an I/O error occurs, or the database is poisoned.
+    /// Returns an error if an I/O error occurs, or the database or the engine is poisoned.
+    ///
+    /// If creating the backup fails, the engine is poisoned, and has to be reopened.
     pub fn create_backup(&mut self, db: &Database, mode: BackupMode) -> crate::Result<BackupId> {
+        self.check_poisoned()?;
+
+        self.inner_create_backup(db, mode).inspect_err(|_| {
+            self.is_poisoned = true;
+        })
+    }
+
+    fn inner_create_backup(&mut self, db: &Database, mode: BackupMode) -> crate::Result<BackupId> {
         let flush_first = mode == BackupMode::Flush;
 
         let id = self.backups.last().map_or(1, |backup| backup.id + 1);
@@ -221,16 +231,29 @@ impl Backup {
         fsync_directory(self.path.join(SHARED_FOLDER).join(TABLES_FOLDER))?;
         fsync_directory(self.path.join(SHARED_FOLDER).join(BLOBS_FOLDER))?;
         fsync_directory(&backup_path)?;
-
-        // Place current marker, this makes a backup "finalized"
-        manifest.place_current_marker()?;
-        fsync_directory(&backup_path)?;
         fsync_directory(self.path.join(PRIVATE_FOLDER))?;
 
+        let now = std::time::SystemTime::now();
+        let (mut info, files) = self.read_manifest(id, now, &mut manifest)?;
+
+        // Place current marker, this makes a backup "finalized"
+        //
+        // IMPORTANT: This is the commit point, so nothing may fail after it,
+        // otherwise the backup exists, but the caller (and the engine) don't know about it
+        //
+        // NOTE: It may itself fail after the marker is in place, that is why a failure poisons
+        manifest.place_current_marker()?;
         drop(manifest);
 
         // Epilogue
-        let (info, files) = self.read_backup(id)?;
+        //
+        // NOTE: The marker's timestamp is what a reopened engine reports
+        let marker = backup_path.join(CURRENT_VERSION_MARKER);
+
+        if let Ok(timestamp) = std::fs::metadata(marker).and_then(|m| m.modified()) {
+            info.timestamp = timestamp;
+        }
+
         log::info!("Created backup #{id}: {info:?}");
         self.files.insert(id, files);
         self.backups.push(info);

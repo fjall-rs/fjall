@@ -31,7 +31,7 @@ impl Backup {
     /// # Errors
     ///
     /// Returns an error if the backup doesn't exist, the folder is not empty,
-    /// or an I/O error occurs.
+    /// an I/O error occurs, or the engine is poisoned.
     ///
     /// If the restore fails, the folder is left in an unusable state; remove it and try again.
     pub fn restore_backup(&self, id: BackupId, path: impl AsRef<Path>) -> crate::Result<()> {
@@ -40,12 +40,8 @@ impl Backup {
 
         log::info!("Restoring backup #{id} into {}", path.display());
 
-        if !self.backups.iter().any(|backup| backup.id == id) {
-            return Err(crate::Error::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("backup #{id} does not exist"),
-            )));
-        }
+        self.check_poisoned()?;
+        self.check_backup_exists(id)?;
 
         // NOTE: Fails early, before the lock file is created in someone else's folder
         Self::check_restore_folder_empty(path)?;

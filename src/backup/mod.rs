@@ -109,6 +109,10 @@ pub struct Backup {
 
     /// The shared files each backup references
     files: BTreeMap<BackupId, BTreeSet<PathBuf>>,
+
+    /// Set if creating or removing a backup failed: the folder may not match
+    /// `backups` and `files` anymore, so the engine has to be reopened
+    is_poisoned: bool,
 }
 
 impl Backup {
@@ -139,11 +143,16 @@ impl Backup {
         std::fs::create_dir_all(path.join(SHARED_FOLDER).join(TABLES_FOLDER))?;
         std::fs::create_dir_all(path.join(SHARED_FOLDER).join(BLOBS_FOLDER))?;
 
+        // NOTE: Otherwise the folders (and so every backup in them) may be gone after a power loss
+        fsync_directory(path.join(SHARED_FOLDER))?;
+        fsync_directory(path)?;
+
         let mut engine = Self {
             path: path.to_path_buf(),
             _lock_file: lock_file,
             backups: Vec::new(),
             files: BTreeMap::new(),
+            is_poisoned: false,
         };
 
         for (info, files) in engine.load_backups()? {
@@ -163,6 +172,24 @@ impl Backup {
     #[must_use]
     pub fn backups(&self) -> &[BackupInfo] {
         &self.backups
+    }
+
+    fn check_poisoned(&self) -> crate::Result<()> {
+        if self.is_poisoned {
+            return Err(crate::Error::Poisoned);
+        }
+        Ok(())
+    }
+
+    fn check_backup_exists(&self, id: BackupId) -> crate::Result<()> {
+        if self.backups.iter().any(|backup| backup.id == id) {
+            return Ok(());
+        }
+
+        Err(crate::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("backup #{id} does not exist"),
+        )))
     }
 
     /// Reads all committed backups, and removes the ones that crashed before their commit.
@@ -212,7 +239,16 @@ impl Backup {
 
         let timestamp = std::fs::metadata(backup_path.join(CURRENT_VERSION_MARKER))?.modified()?;
 
-        let mut manifest = Manifest::open(&backup_path)?;
+        self.read_manifest(id, timestamp, &mut Manifest::open(&backup_path)?)
+    }
+
+    /// Reads a backup from its manifest: its info, and the shared files it references.
+    fn read_manifest(
+        &self,
+        id: BackupId,
+        timestamp: std::time::SystemTime,
+        manifest: &mut Manifest,
+    ) -> crate::Result<(BackupInfo, BTreeSet<PathBuf>)> {
         let recovery = manifest.recover()?;
 
         let mut size_bytes = 0;

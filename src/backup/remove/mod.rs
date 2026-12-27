@@ -10,18 +10,27 @@ impl Backup {
     ///
     /// # Errors
     ///
-    /// Returns an error if the backup doesn't exist, or an I/O error occurs.
+    /// Returns an error if the backup doesn't exist, an I/O error occurs,
+    /// or the engine is poisoned.
+    ///
+    /// If removing the backup fails, the engine is poisoned, and has to be reopened.
     pub fn remove_backup(&mut self, id: BackupId) -> crate::Result<()> {
-        self.inner_remove_backup(id)?;
-        self.remove_unreferenced_files()
+        self.check_poisoned()?;
+        self.check_backup_exists(id)?;
+
+        self.remove_backups(&[id])
     }
 
     /// Removes all but the newest `keep` backups (by ID).
     ///
     /// # Errors
     ///
-    /// Returns an error if an I/O error occurs.
+    /// Returns an error if an I/O error occurs, or the engine is poisoned.
+    ///
+    /// If removing a backup fails, the engine is poisoned, and has to be reopened.
     pub fn prune_old_backups(&mut self, keep: usize) -> crate::Result<()> {
+        self.check_poisoned()?;
+
         let prune_count = self.backups.len().saturating_sub(keep);
 
         let ids = self
@@ -31,11 +40,19 @@ impl Backup {
             .map(|backup| backup.id)
             .collect::<Vec<_>>();
 
-        for id in ids {
-            self.inner_remove_backup(id)?;
-        }
+        self.remove_backups(&ids)
+    }
 
-        self.remove_unreferenced_files()
+    /// Removes backups, and then the shared files that are not referenced anymore.
+    ///
+    /// Poisons the engine if it fails.
+    fn remove_backups(&mut self, ids: &[BackupId]) -> crate::Result<()> {
+        ids.iter()
+            .try_for_each(|&id| self.inner_remove_backup(id))
+            .and_then(|()| self.remove_unreferenced_files())
+            .inspect_err(|_| {
+                self.is_poisoned = true;
+            })
     }
 
     /// Removes a backup's private folder (not its shared files).

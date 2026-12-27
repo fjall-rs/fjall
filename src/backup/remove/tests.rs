@@ -65,6 +65,9 @@ fn remove_backup_unknown_id_fails() -> crate::Result<()> {
     let mut backup = Backup::open(backup_folder.path())?;
     assert!(backup.remove_backup(1).is_err());
 
+    // NOTE: Nothing was touched, so the engine is not poisoned
+    assert!(matches!(backup.remove_backup(1), Err(crate::Error::Io(_))));
+
     Ok(())
 }
 
