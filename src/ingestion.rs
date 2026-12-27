@@ -50,6 +50,17 @@ impl<'a> Ingestion<'a> {
         self
     }
 
+    /// Sets the target size of the written blob files.
+    ///
+    /// Defaults to the blob file target size of the keyspace's key-value separation options.
+    ///
+    /// Does nothing if the keyspace does not use key-value separation.
+    #[must_use]
+    pub fn with_blob_file_target_size(mut self, bytes: u64) -> Self {
+        self.inner = self.inner.with_blob_file_target_size(bytes);
+        self
+    }
+
     pub fn write<K: Into<UserKey>, V: Into<UserValue>>(
         &mut self,
         key: K,

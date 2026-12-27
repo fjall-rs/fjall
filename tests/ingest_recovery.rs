@@ -134,3 +134,41 @@ fn ingest_table_target_size() -> fjall::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn ingest_blob_file_target_size() -> fjall::Result<()> {
+    let path = tempfile::tempdir()?;
+
+    let db = Database::builder(&path).open()?;
+
+    let opts = || {
+        fjall::KeyspaceCreateOptions::default().with_kv_separation(Some(
+            fjall::KvSeparationOptions::default().separation_threshold(1),
+        ))
+    };
+
+    let big = db.keyspace("big", opts)?;
+    let small = db.keyspace("small", opts)?;
+
+    let mut big_ingestion = big.start_ingestion()?;
+    let mut small_ingestion = small.start_ingestion()?.with_blob_file_target_size(16_000);
+
+    for i in 0..10_000u32 {
+        big_ingestion.write(i.to_be_bytes(), i.to_string())?;
+        small_ingestion.write(i.to_be_bytes(), i.to_string())?;
+    }
+
+    big_ingestion.finish()?;
+    small_ingestion.finish()?;
+
+    assert_eq!(1, big.blob_file_count());
+    assert!(small.blob_file_count() > 1);
+    assert_eq!(1, small.table_count());
+
+    for i in (0..10_000u32).step_by(997) {
+        let value = small.get(i.to_be_bytes())?;
+        assert_eq!(Some(i.to_string().into_bytes().into()), value);
+    }
+
+    Ok(())
+}
