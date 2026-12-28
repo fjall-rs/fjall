@@ -154,6 +154,13 @@ impl Keyspace {
         self.id
     }
 
+    /// Returns a read-only view of the keyspace's configuration.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn config(&self) -> options::KeyspaceConfig<'_> {
+        options::KeyspaceConfig(&self.config)
+    }
+
     /// Returns the keyspace's name.
     ///
     /// # Examples

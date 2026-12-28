@@ -188,3 +188,103 @@ fn old_version_is_pruned_after_install_without_snapshots() -> crate::Result<()> 
 
     Ok(())
 }
+
+#[test_log::test]
+fn keyspace_config_returns_configured_options() -> crate::Result<()> {
+    use crate::{
+        config::{
+            BlockSizePolicy, CompressionPolicy, FilterPolicy, HashRatioPolicy, PartitioningPolicy,
+            PinningPolicy, RestartIntervalPolicy,
+        },
+        CompressionType, KvSeparationOptions,
+    };
+
+    let folder = tempfile::tempdir()?;
+
+    let create_options = || {
+        KeyspaceCreateOptions::default()
+            .with_kv_separation(Some(
+                KvSeparationOptions::default().separation_threshold(1_234),
+            ))
+            .data_block_restart_interval_policy(RestartIntervalPolicy::all(7))
+            .filter_block_pinning_policy(PinningPolicy::all(true))
+            .index_block_pinning_policy(PinningPolicy::all(false))
+            .filter_block_partitioning_policy(PartitioningPolicy::all(true))
+            .index_block_partitioning_policy(PartitioningPolicy::all(false))
+            .data_block_hash_ratio_policy(HashRatioPolicy::all(0.5))
+            .filter_policy(FilterPolicy::disabled())
+            .expect_point_read_hits(true)
+            .data_block_compression_policy(CompressionPolicy::all(CompressionType::None))
+            .index_block_compression_policy(CompressionPolicy::all(CompressionType::None))
+            .compaction_strategy(std::sync::Arc::new(crate::compaction::Fifo::new(u64::MAX)))
+            .max_memtable_size(1_000_000)
+            .data_block_size_policy(BlockSizePolicy::all(8 * 1_024))
+    };
+
+    // NOTE: Also after reopening, when the options are read from the manifest
+    for _ in 0..2 {
+        let db = Database::builder(&folder).open()?;
+        let default = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        let custom = db.keyspace("custom", create_options)?;
+
+        let config = custom.config();
+
+        assert_eq!(
+            Some(1_234),
+            config.kv_separation().map(|opts| opts.separation_threshold),
+        );
+        assert_eq!(
+            &RestartIntervalPolicy::all(7),
+            config.data_block_restart_interval_policy(),
+        );
+        assert_eq!(
+            &PinningPolicy::all(true),
+            config.filter_block_pinning_policy()
+        );
+        assert_eq!(
+            &PinningPolicy::all(false),
+            config.index_block_pinning_policy()
+        );
+        assert_eq!(
+            &PartitioningPolicy::all(true),
+            config.filter_block_partitioning_policy(),
+        );
+        assert_eq!(
+            &PartitioningPolicy::all(false),
+            config.index_block_partitioning_policy(),
+        );
+        assert_eq!(
+            &HashRatioPolicy::all(0.5),
+            config.data_block_hash_ratio_policy()
+        );
+        assert_eq!(&FilterPolicy::disabled(), config.filter_policy());
+        assert!(config.expect_point_read_hits());
+        assert_eq!(
+            &CompressionPolicy::all(CompressionType::None),
+            config.data_block_compression_policy(),
+        );
+        assert_eq!(
+            &CompressionPolicy::all(CompressionType::None),
+            config.index_block_compression_policy(),
+        );
+        assert_eq!(
+            lsm_tree::compaction::FIFO_COMPACTION_NAME,
+            config.compaction_strategy().get_name(),
+        );
+        assert_eq!(1_000_000, config.max_memtable_size());
+        assert_eq!(
+            &BlockSizePolicy::all(8 * 1_024),
+            config.data_block_size_policy()
+        );
+
+        // The view does not have to be kept to use what it returns
+        let filter_policy = default.config().filter_policy();
+        assert_ne!(&FilterPolicy::disabled(), filter_policy);
+
+        assert!(default.config().kv_separation().is_none());
+        assert!(!default.config().expect_point_read_hits());
+        assert_eq!(64 * 1_024 * 1_024, default.config().max_memtable_size());
+    }
+
+    Ok(())
+}

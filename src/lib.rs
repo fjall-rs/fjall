@@ -187,6 +187,8 @@ pub use {
     version::FormatVersion,
 };
 
+pub use keyspace::options::KeyspaceConfig;
+
 pub use tx::single_writer::{
     SingleWriterTxDatabase, SingleWriterTxDatabaseBuilder, SingleWriterTxKeyspace,
     WriteTransaction as SingleWriterWriteTx,

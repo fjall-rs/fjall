@@ -629,6 +629,102 @@ impl CreateOptions {
     }
 }
 
+/// Read-only view of a keyspace's configuration
+///
+/// See [`crate::Keyspace::config`].
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct KeyspaceConfig<'a>(pub(crate) &'a CreateOptions);
+
+impl<'a> KeyspaceConfig<'a> {
+    /// Returns the key-value separation options, if key-value separation is enabled.
+    #[must_use]
+    pub fn kv_separation(&self) -> Option<&'a KvSeparationOptions> {
+        self.0.kv_separation_opts.as_ref()
+    }
+
+    /// Returns the restart interval policy of data blocks.
+    #[must_use]
+    pub fn data_block_restart_interval_policy(&self) -> &'a RestartIntervalPolicy {
+        &self.0.data_block_restart_interval_policy
+    }
+
+    /// Returns the pinning policy of filter blocks.
+    #[must_use]
+    pub fn filter_block_pinning_policy(&self) -> &'a PinningPolicy {
+        &self.0.filter_block_pinning_policy
+    }
+
+    /// Returns the pinning policy of index blocks.
+    #[must_use]
+    pub fn index_block_pinning_policy(&self) -> &'a PinningPolicy {
+        &self.0.index_block_pinning_policy
+    }
+
+    /// Returns the partitioning policy of filter blocks.
+    #[must_use]
+    pub fn filter_block_partitioning_policy(&self) -> &'a PartitioningPolicy {
+        &self.0.filter_block_partitioning_policy
+    }
+
+    /// Returns the partitioning policy of index blocks.
+    #[must_use]
+    pub fn index_block_partitioning_policy(&self) -> &'a PartitioningPolicy {
+        &self.0.index_block_partitioning_policy
+    }
+
+    /// Returns the hash ratio policy of the hash index in data blocks.
+    #[must_use]
+    pub fn data_block_hash_ratio_policy(&self) -> &'a HashRatioPolicy {
+        &self.0.data_block_hash_ratio_policy
+    }
+
+    /// Returns the filter policy.
+    #[must_use]
+    pub fn filter_policy(&self) -> &'a FilterPolicy {
+        &self.0.filter_policy
+    }
+
+    /// Returns whether point reads are expected to find an item,
+    /// so the last level does not build filters.
+    #[must_use]
+    pub fn expect_point_read_hits(&self) -> bool {
+        self.0.expect_point_read_hits
+    }
+
+    /// Returns the compression policy of data blocks.
+    #[must_use]
+    pub fn data_block_compression_policy(&self) -> &'a CompressionPolicy {
+        &self.0.data_block_compression_policy
+    }
+
+    /// Returns the compression policy of index blocks.
+    #[must_use]
+    pub fn index_block_compression_policy(&self) -> &'a CompressionPolicy {
+        &self.0.index_block_compression_policy
+    }
+
+    /// Returns the compaction strategy.
+    #[must_use]
+    pub fn compaction_strategy(
+        &self,
+    ) -> &'a Arc<dyn lsm_tree::compaction::CompactionStrategy + Send + Sync> {
+        &self.0.compaction_strategy
+    }
+
+    /// Returns the maximum memtable size in bytes.
+    #[must_use]
+    pub fn max_memtable_size(&self) -> u64 {
+        self.0.max_memtable_size
+    }
+
+    /// Returns the block size policy of data blocks.
+    #[must_use]
+    pub fn data_block_size_policy(&self) -> &'a BlockSizePolicy {
+        &self.0.data_block_size_policy
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
