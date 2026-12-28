@@ -422,7 +422,7 @@ impl CreateOptions {
             ),
             encode("level_count", [self.level_count]),
             encode("max_memtable_size", self.max_memtable_size.to_le_bytes()),
-            encode("version", [3u8]),
+            encode("version", [0x4_u8]),
         ];
 
         match self.compaction_strategy.get_name() {

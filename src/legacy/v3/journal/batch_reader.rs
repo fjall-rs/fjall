@@ -38,7 +38,7 @@ impl JournalBatchReader {
     pub fn new(reader: JournalReader) -> Self {
         Self {
             reader,
-            items: Vec::with_capacity(10),
+            items: Vec::new(),
             cleared_keyspaces: Vec::new(),
             checksum_builder: xxhash_rust::xxh3::Xxh3::new(),
             is_in_batch: false,
