@@ -381,3 +381,57 @@ fn backup_aborted_ingestion_then_reopen_then_flush() -> crate::Result<()> {
 
     Ok(())
 }
+
+/// A backed up file that is a symlink is restored as the file it points to, so the restored
+/// database does not depend on the backup folder (or the link's target) afterwards.
+#[test]
+#[cfg(unix)]
+fn restore_backup_resolves_symlinked_files() -> crate::Result<()> {
+    let db_folder = tempfile::tempdir()?;
+    let backup_folder = tempfile::tempdir()?;
+    let elsewhere = tempfile::tempdir()?;
+    let restore_folder = tempfile::tempdir()?;
+
+    let id = {
+        let db = Database::builder(db_folder.path())
+            .worker_threads_unchecked(0)
+            .open()?;
+        let keyspace = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        keyspace.insert("a", "flushed", Buffer)?;
+
+        Backup::open(backup_folder.path())?.create_backup(&db, BackupMode::Flush)?
+    };
+
+    // Move every backed up table file somewhere else, and leave a symlink in its place
+    let mut symlink_count = 0;
+
+    for dirent in std::fs::read_dir(backup_folder.path().join("shared").join("tables"))? {
+        let path = dirent?.path();
+        let moved = elsewhere.path().join(symlink_count.to_string());
+
+        std::fs::rename(&path, &moved)?;
+        std::os::unix::fs::symlink(&moved, &path)?;
+        symlink_count += 1;
+    }
+
+    assert_eq!(1, symlink_count);
+
+    Backup::open(backup_folder.path())?.restore_backup(id, restore_folder.path())?;
+
+    for dirent in std::fs::read_dir(restore_folder.path().join("tables"))? {
+        assert!(dirent?.file_type()?.is_file());
+    }
+
+    // The backup and the files its links point to are gone
+    drop(backup_folder);
+    drop(elsewhere);
+
+    let restored = Database::builder(restore_folder.path())
+        .worker_threads_unchecked(0)
+        .open()?;
+    let keyspace = restored.keyspace("default", KeyspaceCreateOptions::default)?;
+
+    assert_eq!(Some(b"flushed".as_slice()), keyspace.get("a")?.as_deref());
+
+    Ok(())
+}

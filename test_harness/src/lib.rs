@@ -24,7 +24,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// The program terminates once more than this many test runs have failed.
+/// The program terminates once more than this many test runs have failed (see `--max-failures`).
 pub const MAX_FAILURES: usize = 10;
 
 /// Prefix of the line a child prints to stderr when its test run fails.
@@ -81,6 +81,10 @@ struct Args {
     #[arg(long, value_name = "MINUTES")]
     timeout: Option<f64>,
 
+    /// Terminates once more than this many test runs have failed
+    #[arg(long, value_name = "N", default_value_t = MAX_FAILURES)]
+    max_failures: usize,
+
     /// Runs a single seed in-process, e.g. to replay a crash (decimal or 0x hex)
     #[arg(long, value_parser = parse_seed, conflicts_with_all = ["runs", "timeout"])]
     seed: Option<u64>,
@@ -127,7 +131,8 @@ fn run_once(
 /// Without arguments, test runs with random seeds are executed forever
 /// (or until `--runs N` runs are done, or the `--timeout` in minutes is over).
 /// Failed runs (errors, panics or aborts) are written to `test_harness/crashes/<name>-<ts>-<seed>`.
-/// Terminates the program with exit code 1 once more than [`MAX_FAILURES`] runs have failed.
+/// Terminates the program with exit code 1 once more than `--max-failures` runs have failed
+/// (default: [`MAX_FAILURES`]).
 pub fn run(name: &str, test: impl Fn(u64, &mut OpLog) -> TestResult) {
     use clap::Parser;
 
@@ -169,7 +174,7 @@ pub fn run(name: &str, test: impl Fn(u64, &mut OpLog) -> TestResult) {
         .timeout
         .map(|minutes| std::time::Duration::from_secs_f64(minutes * 60.0));
 
-    run_parent(name, args.runs, timeout);
+    run_parent(name, args.runs, timeout, args.max_failures);
 }
 
 struct Failure {
@@ -283,7 +288,12 @@ fn write_crash_file(name: &str, seed: u64, failure: &Failure) -> std::io::Result
     Ok(path)
 }
 
-fn run_parent(name: &str, runs: Option<u64>, timeout: Option<std::time::Duration>) {
+fn run_parent(
+    name: &str,
+    runs: Option<u64>,
+    timeout: Option<std::time::Duration>,
+    max_failures: usize,
+) {
     let mut run_count = 0u64;
     let mut failures = 0usize;
 
@@ -332,9 +342,9 @@ fn run_parent(name: &str, runs: Option<u64>, timeout: Option<std::time::Duration
                 Err(e) => eprintln!("[{name}] could not write crash file: {e}"),
             }
 
-            if failures > MAX_FAILURES {
+            if failures > max_failures {
                 eprintln!(
-                    "[{name}] more than {MAX_FAILURES} failures, terminating after {run_count} runs"
+                    "[{name}] more than {max_failures} failures, terminating after {run_count} runs"
                 );
                 std::process::exit(1);
             }

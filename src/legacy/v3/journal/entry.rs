@@ -57,9 +57,11 @@ pub fn serialize_marker_item<W: Write>(
     let compressed_value = match compression {
         CompressionType::None => std::borrow::Cow::Borrowed(value),
 
+        // IMPORTANT: The batch checksum is calculated over the re-encoded items, so the value
+        // needs to compress to the same bytes that v3 wrote: newer versions of lz4_flex do not
         #[cfg(feature = "lz4_flex_1")]
         CompressionType::Lz4 => {
-            let compressed = lz4_flex::block::compress(value);
+            let compressed = lz4_flex_0_13::block::compress(value);
             std::borrow::Cow::Owned(compressed)
         }
     };
@@ -202,11 +204,12 @@ impl Entry {
                         #[expect(unsafe_code)]
                         let mut value = unsafe { UserValue::builder_unzeroed(value_len as usize) };
 
-                        let size = lz4_flex::block::decompress_into(&compressed_value, &mut value)
-                            .map_err(|e| {
-                                log::error!("LZ4 decompression failed: {e}");
-                                crate::Error::Decompress(CompressionType::Lz4)
-                            })?;
+                        let size =
+                            lz4_flex_0_13::block::decompress_into(&compressed_value, &mut value)
+                                .map_err(|e| {
+                                    log::error!("LZ4 decompression failed: {e}");
+                                    crate::Error::Decompress(CompressionType::Lz4)
+                                })?;
 
                         if size != value.len() {
                             log::error!("Decompressed size does not match expected value size");
@@ -268,6 +271,36 @@ mod tests {
         let deserialized_item = Entry::decode_from(&mut reader)?;
 
         assert_eq!(item, deserialized_item);
+
+        Ok(())
+    }
+
+    /// The batch checksum is calculated over the re-encoded items, so a value has to
+    /// compress to the bytes that fjall v3 wrote, also if newer LZ4 versions compress differently.
+    #[test]
+    #[cfg(feature = "lz4_flex_1")]
+    fn journal_item_is_compressed_like_v3() -> crate::Result<()> {
+        let value = b"bcccccaaaaaccc";
+
+        // NOTE: As compressed by lz4_flex 0.11.5 (fjall 3.0) and 0.13 (fjall 3.1)
+        let v3_compressed = [32, 98, 99, 1, 0, 128, 97, 97, 97, 97, 97, 99, 99, 99];
+
+        // NOTE: The LZ4 version that is used for everything else compresses it differently
+        assert_ne!(v3_compressed.as_slice(), lz4_flex::block::compress(value));
+
+        let item = Entry::Item {
+            keyspace_id: 0,
+            key: vec![1, 2, 3].into(),
+            value: value.into(),
+            value_type: ValueType::Value,
+            compression: CompressionType::Lz4,
+        };
+
+        let serialized_data = item.encode_into_vec();
+        assert!(serialized_data.ends_with(&v3_compressed));
+
+        let mut reader = &serialized_data[..];
+        assert_eq!(item, Entry::decode_from(&mut reader)?);
 
         Ok(())
     }

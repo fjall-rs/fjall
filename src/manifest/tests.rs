@@ -321,3 +321,85 @@ fn manifest_rotation_automatic() -> crate::Result<()> {
 
     Ok(())
 }
+
+/// Version edits used to be written as one record per keyspace. Those records are not
+/// written anymore, but manifests that contain them still have to be readable.
+#[test]
+fn manifest_recovery_reads_single_keyspace_records() -> crate::Result<()> {
+    use super::{
+        coding::{encode_db_edit, RECORD_KEYSPACE_VERSION_EDIT},
+        DbEditRecord, ManifestWriter,
+    };
+    use crate::keyspace::InternalKeyspaceId;
+    use lsm_tree::coding::Encode;
+    use varint_rs::VarintWriter;
+
+    /// Writes version edits like older versions did
+    struct OldWriter<'a> {
+        wal: &'a mut hwal::Wal,
+        version_edit_count: usize,
+    }
+
+    impl ManifestWriter for OldWriter<'_> {
+        fn append_db_edits(&mut self, records: &[DbEditRecord]) -> crate::Result<()> {
+            if !records.is_empty() {
+                self.wal.append(&encode_db_edit(records)?)?;
+            }
+            Ok(())
+        }
+
+        fn append_version_edit(
+            &mut self,
+            keyspace_id: InternalKeyspaceId,
+            version_edit: &lsm_tree::VersionEdit,
+        ) -> crate::Result<()> {
+            let mut buf = vec![RECORD_KEYSPACE_VERSION_EDIT];
+            buf.write_u64_varint(keyspace_id)?;
+            version_edit.encode_into(&mut buf)?;
+
+            self.wal.append(&buf)?;
+            self.version_edit_count += 1;
+
+            Ok(())
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+
+    {
+        let db = Database::builder(&folder).open()?;
+        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+
+        tree.insert("a", "flushed", SyncAll)?;
+        tree.flush(true)?;
+        tree.insert("b", "unflushed", SyncAll)?;
+
+        // Rewrite the manifest (like a rotation does), but with the old records
+        let mut ledger = db.supervisor.ledger()?;
+        let manifest = &mut ledger.manifest;
+
+        manifest.inner.rotate()?;
+
+        let mut writer = OldWriter {
+            wal: &mut manifest.inner,
+            version_edit_count: 0,
+        };
+        db.supervisor.write_manifest_snapshot(&mut writer)?;
+        assert!(writer.version_edit_count > 0);
+
+        manifest.sync()?;
+        manifest.place_current_marker()?;
+        manifest.inner.prune(|_| true)?;
+    }
+
+    assert_db(folder.path())?;
+
+    // New records are appended after the old ones
+    {
+        let db = Database::builder(&folder).open()?;
+        let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
+        tree.flush(true)?;
+    }
+
+    assert_db(folder.path())
+}

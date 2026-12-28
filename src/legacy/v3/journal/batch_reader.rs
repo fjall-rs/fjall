@@ -104,6 +104,7 @@ impl Iterator for JournalBatchReader {
                 Entry::End(expected_checksum) => {
                     if self.batch_counter > 0 {
                         log::error!("Invalid batch: insufficient length");
+
                         return Some(Err(LegacyJournalRecovery(
                             JournalRecoveryError::InsufficientLength,
                         )));
@@ -123,6 +124,7 @@ impl Iterator for JournalBatchReader {
 
                     if got_checksum != expected_checksum {
                         log::error!("Invalid batch: checksum check failed, expected: {expected_checksum}, got: {got_checksum}");
+
                         return Some(Err(LegacyJournalRecovery(
                             JournalRecoveryError::ChecksumMismatch,
                         )));
@@ -136,6 +138,7 @@ impl Iterator for JournalBatchReader {
 
                     let items = std::mem::take(&mut self.items);
                     let cleared_keyspaces = std::mem::take(&mut self.cleared_keyspaces);
+
                     return Some(Ok(Batch {
                         seqno: self.batch_seqno,
                         items,
@@ -156,7 +159,7 @@ impl Iterator for JournalBatchReader {
                         value_type,
                         compression,
                     };
-                    let mut bytes = Vec::with_capacity(100);
+                    let mut bytes = Vec::new();
                     fail_iter!(item.encode_into(&mut bytes));
 
                     self.checksum_builder.update(&bytes);
@@ -172,6 +175,7 @@ impl Iterator for JournalBatchReader {
 
                     if self.batch_counter == 0 {
                         log::error!("Invalid batch: Expected end marker (too many items in batch)");
+
                         return Some(Err(LegacyJournalRecovery(
                             JournalRecoveryError::TooManyItems,
                         )));
@@ -204,6 +208,7 @@ impl Iterator for JournalBatchReader {
 
                     if self.batch_counter == 0 {
                         log::error!("Invalid batch: Expected end marker (too many items in batch)");
+
                         return Some(Err(LegacyJournalRecovery(
                             JournalRecoveryError::TooManyItems,
                         )));

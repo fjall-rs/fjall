@@ -153,13 +153,22 @@ pub fn random_durability(rng: &mut StdRng) -> DurabilityLevel {
 /// would depend on when flushes happen.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum KeyState {
-    /// Never written, or removed (strongly) since
+    /// Never written
     Fresh,
 
     /// Exactly one value since then: a weak remove is fine
     One,
 
-    /// Written more than once, or not known (e.g. after a drop range)
+    /// Written more than once, removed, or not known (e.g. after a drop range)
+    ///
+    /// A normal tombstone is dropped once a newer value of the key is flushed (or compacted)
+    /// together with it. If that value is then weakly removed, whatever the tombstone hid in
+    /// a lower level reappears, which is why `remove_weak` is documented not to be mixed
+    /// with `remove`.
+    ///
+    /// A weakly removed key is not fresh again either: a drop range may drop the table of
+    /// the weak tombstone, but keep the table of its value. A second value and weak remove
+    /// then hide that value only until they are flushed (or compacted) together.
     Many,
 }
 
@@ -239,8 +248,7 @@ impl KeyStates {
         match op {
             Op::Insert { ks, key, .. } => self.on_insert(ks, key),
             Op::Remove { ks, key, .. } | Op::RemoveWeak { ks, key, .. } => {
-                // NOTE: A weak remove cancels the key's only value
-                self.set(ks, key, KeyState::Fresh);
+                self.set(ks, key, KeyState::Many);
             }
             Op::Batch { ops, .. } => {
                 // NOTE: All items of a batch get the same seqno, so if a key is touched more
@@ -270,7 +278,7 @@ impl KeyStates {
                     match op {
                         BatchOp::Insert { ks, key, .. } => self.on_insert(ks, key),
                         BatchOp::Remove { ks, key } | BatchOp::RemoveWeak { ks, key } => {
-                            self.set(ks, key, KeyState::Fresh);
+                            self.set(ks, key, KeyState::Many);
                         }
                     }
                 }

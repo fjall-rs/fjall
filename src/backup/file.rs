@@ -12,7 +12,7 @@ pub(super) const PRIVATE_FOLDER: &str = "private";
 pub(super) const VERSION_FILE: &str = "version";
 
 /// Hard-links `src` to `dst`, or copies it if hard-linking fails
-/// (e.g. `dst` is on another filesystem).
+/// (e.g. `dst` is on another filesystem), and syncs the file.
 ///
 /// Linked (or copied) under a temporary name first, then renamed, so a crash never leaves
 /// a half-written file under its real name (`.tmp` leftovers are removed on open).
@@ -26,6 +26,10 @@ pub fn link_or_copy(src: &Path, dst: &Path) -> crate::Result<()> {
     // NOTE: Leftover of a crashed copy, otherwise the hard link fails
     remove_file_if_exists(&tmp)?;
 
+    // NOTE: A hard link to a symlink is still a symlink, which breaks
+    // once the source folder (or what the link points to) is removed
+    let src = &std::fs::canonicalize(src)?;
+
     if let Err(e) = std::fs::hard_link(src, &tmp) {
         log::debug!(
             "Could not hard link {} ({e}), copying instead",
@@ -33,8 +37,11 @@ pub fn link_or_copy(src: &Path, dst: &Path) -> crate::Result<()> {
         );
 
         std::fs::copy(src, &tmp)?;
-        fsync_file(&tmp)?;
     }
+
+    // IMPORTANT: Also needed for a hard link: the source may have been copied from
+    // somewhere else (e.g. a moved backup folder) without being synced
+    fsync_file(&tmp)?;
 
     std::fs::rename(&tmp, dst)?;
 
