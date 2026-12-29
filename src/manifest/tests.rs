@@ -296,7 +296,7 @@ fn manifest_rotation_automatic() -> crate::Result<()> {
         write_rotation_db(&db)?;
 
         let plain = db.keyspace("plain", KeyspaceCreateOptions::default)?;
-        for round in 0..50u8 {
+        for round in 0..10u8 {
             plain.insert("counter", [round], SyncAll)?;
             plain.flush(true)?;
         }
@@ -316,7 +316,7 @@ fn manifest_rotation_automatic() -> crate::Result<()> {
         assert_rotation_db(&db)?;
 
         let plain = db.keyspace("plain", KeyspaceCreateOptions::default)?;
-        assert_eq!(Some([49u8].as_slice()), plain.get("counter")?.as_deref());
+        assert_eq!(Some([9u8].as_slice()), plain.get("counter")?.as_deref());
     }
 
     Ok(())

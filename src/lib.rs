@@ -210,7 +210,7 @@ pub use crate::legacy::v3::journal::JournalRecoveryError;
 pub use lsm_tree::{AbstractTree, AnyTree, Error as LsmError, TreeType};
 
 pub use lsm_tree::{
-    CompressionType, KvPair, KvSeparationOptions, SeqNo, Slice, UserKey, UserValue,
+    Cache, CompressionType, KvPair, KvSeparationOptions, SeqNo, Slice, UserKey, UserValue,
 };
 
 /// Utility functions

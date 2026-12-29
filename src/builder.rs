@@ -50,6 +50,30 @@ impl<O: Openable> Builder<O> {
         self
     }
 
+    /// Sets the cache to use, instead of creating one with [`Builder::cache_size`].
+    ///
+    /// Can be used to share one cache between multiple databases.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use fjall::{Cache, Database};
+    /// # use std::sync::Arc;
+    /// # let folder1 = tempfile::tempdir()?;
+    /// # let folder2 = tempfile::tempdir()?;
+    /// let cache = Arc::new(Cache::with_capacity_bytes(64 * 1_024 * 1_024));
+    ///
+    /// let db1 = Database::builder(&folder1).use_cache(cache.clone()).open()?;
+    /// let db2 = Database::builder(&folder2).use_cache(cache.clone()).open()?;
+    /// #
+    /// # Ok::<(), fjall::Error>(())
+    /// ```
+    #[must_use]
+    pub fn use_cache(mut self, cache: Arc<Cache>) -> Self {
+        self.inner.cache = cache;
+        self
+    }
+
     /// Sets the compression type to use for large values that are written into the write-ahead log.
     #[must_use]
     pub fn wal_compression(mut self, comp: CompressionType) -> Self {
