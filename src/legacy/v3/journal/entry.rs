@@ -182,6 +182,16 @@ impl Entry {
                 // Read key len
                 let key_len = reader.read_u16::<LittleEndian>()?;
 
+                // NOTE: Keys are never empty (lsm-tree invariant)
+                // and the journal never contains indirections
+                if key_len == 0 || value_type == ValueType::Indirection {
+                    log::error!("Invalid V3 journal item (key_len={key_len}, type={value_type:?})");
+
+                    return Err(crate::Error::LegacyJournalRecovery(
+                        super::JournalRecoveryError::InsufficientLength,
+                    ));
+                }
+
                 // Read real value size
                 let value_len = reader.read_u32::<LittleEndian>()?;
 

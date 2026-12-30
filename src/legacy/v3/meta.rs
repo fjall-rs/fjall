@@ -11,7 +11,6 @@ use byteorder::{ReadBytesExt, BE};
 use lsm_tree::{AbstractTree, Guard, SeqNo};
 use std::{path::Path, sync::Arc};
 
-#[expect(clippy::expect_used)]
 pub fn read_meta_keyspace(path: &Path) -> crate::Result<MetaKeyspaceInfo> {
     // Open the LSM-tree at keyspaces/0 (the meta keyspace in v3)
     //
@@ -50,7 +49,11 @@ pub fn read_meta_keyspace(path: &Path) -> crate::Result<MetaKeyspaceInfo> {
             let mut k = &k[1..];
 
             let keyspace_id = k.read_u64::<BE>()?;
-            let keyspace_name = std::str::from_utf8(&v).expect("keyspace name should be UTF-8");
+
+            let keyspace_name = std::str::from_utf8(&v).map_err(|_e| {
+                log::error!("V3 keyspace name is not UTF-8");
+                crate::Error::Unrecoverable
+            })?;
 
             result
                 .entry(keyspace_id)
@@ -68,13 +71,18 @@ pub fn read_meta_keyspace(path: &Path) -> crate::Result<MetaKeyspaceInfo> {
             let mut k = &k[1..];
 
             let keyspace_id = k.read_u64::<BE>()?;
-            let config_name = std::str::from_utf8(k).expect("keyspace name should be UTF-8");
+
+            let config_name = std::str::from_utf8(k).map_err(|_e| {
+                log::error!("config name is not UTF-8");
+                crate::Error::Unrecoverable
+            })?;
 
             if let Some(i) = result.get_mut(&keyspace_id) {
                 i.config.insert(config_name.to_string(), v.to_vec());
             }
         } else {
-            panic!("invalid meta keyspace entry");
+            log::error!("Invalid V3 meta keyspace entry: {kstr:?} => {v:?}");
+            return Err(crate::Error::Unrecoverable);
         }
     }
 
