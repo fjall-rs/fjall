@@ -231,8 +231,9 @@ pub fn recover_wal(
 
         let wal_fragment_id = record.fragment_id();
         let payload = record.payload();
+        let mut reader = payload;
 
-        match decode_wal_record(&mut &payload[..])? {
+        match decode_wal_record(&mut reader)? {
             DecodedRecord::Single(item) => {
                 highest_seqno = highest_seqno.max(Some(item.seqno));
                 recovery.replay_item(wal_fragment_id, item);
@@ -244,6 +245,14 @@ pub fn recover_wal(
                     recovery.replay_item(wal_fragment_id, item?);
                 }
             }
+        }
+
+        if !reader.is_empty() {
+            log::error!(
+                "WAL record in fragment #{wal_fragment_id} has {} bytes left after decoding",
+                reader.len(),
+            );
+            return Err(crate::Error::Unrecoverable);
         }
     }
 

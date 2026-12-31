@@ -7,10 +7,10 @@ fn db_load_v2() -> fjall::Result<()> {
 
     let result = Database::builder(folder).open();
 
-    matches!(
+    assert!(matches!(
         result,
         Err(fjall::Error::InvalidVersion(Some(FormatVersion::V2)))
-    );
+    ));
 
     Ok(())
 }
@@ -21,12 +21,12 @@ fn db_load_v2_corrupt_journal() -> fjall::Result<()> {
 
     let result = Database::builder(folder).open();
 
-    matches!(
+    assert!(matches!(
         result,
         Err(fjall::Error::LegacyJournalRecovery(
             JournalRecoveryError::ChecksumMismatch
         )),
-    );
+    ));
 
     Ok(())
 }

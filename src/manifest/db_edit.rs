@@ -24,6 +24,7 @@ pub enum DbEditRecord {
         id: InternalKeyspaceId,
         name: StrView,
     },
+
     ConfigurationChanged {
         id: InternalKeyspaceId,
         k: StrView,
@@ -70,7 +71,8 @@ impl lsm_tree::coding::Encode for DbEditRecord {
     ) -> Result<(), lsm_tree::Error> {
         match self {
             Self::CreateKeyspace { id, name } => {
-                writer.write_u8(0x0)?; // Enum discriminant
+                writer.write_u8(0x0)?;
+
                 writer.write_u64_varint(*id)?;
 
                 #[expect(clippy::cast_possible_truncation, reason = "keyspace name is limited")]
@@ -78,7 +80,8 @@ impl lsm_tree::coding::Encode for DbEditRecord {
                 writer.write_all(name.as_bytes())?;
             }
             Self::ConfigurationChanged { id, k, v } => {
-                writer.write_u8(0x1)?; // Enum discriminant
+                writer.write_u8(0x1)?;
+
                 writer.write_u64_varint(*id)?;
 
                 #[expect(
@@ -96,26 +99,31 @@ impl lsm_tree::coding::Encode for DbEditRecord {
                 writer.write_all(v)?;
             }
             Self::DeleteKeyspace { id } => {
-                writer.write_u8(0x2)?; // Enum discriminant
+                writer.write_u8(0x2)?;
+
                 writer.write_u64_varint(*id)?;
             }
             Self::SetKeyspaceIdCounter { next } => {
-                writer.write_u8(0x3)?; // Enum discriminant
+                writer.write_u8(0x3)?;
+
                 writer.write_u64_varint(*next)?;
             }
-            Self::SetLegacyWatermark { tables, blob_files } => {
-                writer.write_u8(0xF0)?; // Enum discriminant
-                writer.write_u64_varint(*tables)?;
-                writer.write_u64_varint(*blob_files)?;
-            }
             Self::SetFileIdCounters { tables, blob_files } => {
-                writer.write_u8(0x4)?; // Enum discriminant
+                writer.write_u8(0x4)?;
+
                 writer.write_u64_varint(*tables)?;
                 writer.write_u64_varint(*blob_files)?;
             }
             Self::SetSeqnoCounter { next } => {
-                writer.write_u8(0x5)?; // Enum discriminant
+                writer.write_u8(0x5)?;
+
                 writer.write_u64_varint(*next)?;
+            }
+            Self::SetLegacyWatermark { tables, blob_files } => {
+                writer.write_u8(0xF0)?;
+
+                writer.write_u64_varint(*tables)?;
+                writer.write_u64_varint(*blob_files)?;
             }
         }
 
