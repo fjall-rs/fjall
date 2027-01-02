@@ -118,8 +118,6 @@ pub struct Backup {
 impl Backup {
     /// Opens a backup folder, or creates it if it doesn't exist.
     ///
-    /// Leftovers of a backup that crashed before it was committed are removed.
-    ///
     /// # Errors
     ///
     /// Returns [`crate::Error::Locked`] if another backup engine has the folder open.
