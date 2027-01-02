@@ -229,7 +229,7 @@ impl<'a> LeaderTerm<'a> {
         for keyspace in &self.keyspaces_with_possible_stall {
             let memtable_size = keyspace.tree.active_memtable().size();
             keyspace.check_memtable_rotate(memtable_size);
-            keyspace.local_backpressure();
+            keyspace.local_backpressure()?;
         }
 
         if our_record.state() == WRITE_RECORD_STATE_CONFLICTED {

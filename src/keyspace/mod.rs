@@ -993,13 +993,18 @@ impl Keyspace {
     }
 
     /// Blocks the caller until compaction has brought L0 below 30 runs.
-    fn check_write_halt(&self) {
+    fn check_write_halt(&self) -> crate::Result<()> {
         /// How often a halted writer asks for another compaction
         const COMPACTION_REQUEST_INTERVAL: Duration = Duration::from_millis(250);
 
         let mut last_request: Option<std::time::Instant> = None;
 
         while self.tree.l0_run_count() >= 30 {
+            // NOTE: The workers of a poisoned database are gone, so L0 would never shrink
+            if self.is_poisoned.is_poisoned() {
+                return Err(crate::Error::Poisoned);
+            }
+
             // NOTE: Compactions are otherwise only queued after a flush, but a halted writer
             // does not fill the memtable, so nothing would ever be queued again if
             // the last compactions did not reduce L0 (e.g. they picked another level,
@@ -1019,11 +1024,13 @@ impl Keyspace {
 
             std::thread::sleep(Duration::from_millis(10));
         }
+
+        Ok(())
     }
 
-    pub(crate) fn local_backpressure(&self) -> bool {
+    pub(crate) fn local_backpressure(&self) -> crate::Result<bool> {
         if self.supervisor.db_config.disable_write_stalls {
-            return false;
+            return Ok(false);
         }
 
         let mut throttled = false;
@@ -1032,11 +1039,16 @@ impl Keyspace {
 
         if l0_run_count >= 20 {
             perform_write_stall(l0_run_count);
-            self.check_write_halt();
+            self.check_write_halt()?;
             throttled = true;
         }
 
         while self.tree.sealed_memtable_count() >= 4 {
+            // NOTE: The workers of a poisoned database are gone, so nothing would ever be flushed
+            if self.is_poisoned.is_poisoned() {
+                return Err(crate::Error::Poisoned);
+            }
+
             log::debug!(
                 "Halting writes because we have 4+ sealed memtables in {:?} queued up",
                 self.name,
