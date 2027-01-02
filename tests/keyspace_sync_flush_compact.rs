@@ -1,4 +1,4 @@
-use fjall::{Database, Keyspace, KeyspaceCreateOptions};
+use fjall::{Database, DurabilityLevel::Buffer, Keyspace, KeyspaceCreateOptions};
 use test_log::test;
 
 /// NOTE: No background workers, so only `flush()` flushes, and only `compact()` compacts
@@ -20,7 +20,7 @@ fn open(folder: &tempfile::TempDir) -> fjall::Result<(Database, Keyspace)> {
 fn write_rounds(tree: &Keyspace, rounds: std::ops::Range<u8>) -> fjall::Result<()> {
     for round in rounds {
         for key in 0..100u8 {
-            tree.insert([key], [round])?;
+            tree.insert([key], [round], Buffer)?;
         }
         tree.flush(true)?;
     }
@@ -45,7 +45,7 @@ fn sync_flush() -> fjall::Result<()> {
         let (_db, tree) = open(&folder)?;
 
         // NOTE: Nothing sealed yet, so there is nothing to flush
-        tree.insert("a", "a")?;
+        tree.insert("a", "a", Buffer)?;
         tree.flush(false)?;
         assert_eq!(0, tree.table_count());
 
@@ -54,7 +54,7 @@ fn sync_flush() -> fjall::Result<()> {
         assert_eq!(0, tree.sealed_memtable_count());
 
         // NOTE: Flushes an already sealed memtable
-        tree.insert("b", "b")?;
+        tree.insert("b", "b", Buffer)?;
         tree.rotate_memtable()?;
         tree.flush(false)?;
         assert_eq!(2, tree.table_count());

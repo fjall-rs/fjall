@@ -1,3 +1,4 @@
+use fjall::DurabilityLevel::Buffer;
 use fjall::compaction::filter::*;
 use serde::{Deserialize, Serialize};
 use std::sync::{atomic::AtomicU64, Arc};
@@ -50,13 +51,13 @@ fn main() -> fjall::Result<()> {
     let ttl_watermark = Arc::new(AtomicU64::default());
 
     let db = fjall::Database::builder(".fjall_data")
-        .with_compaction_filter_factories({
+        .with_compaction_filters({
             let ttl_watermark = ttl_watermark.clone();
 
-            Arc::new(move |keyspace| match keyspace {
+            move |keyspace| match keyspace {
                 "items" => Some(Arc::new(MyFactory(ttl_watermark.clone()))),
                 _ => None,
-            })
+            }
         })
         .temporary(true)
         .open()?;
@@ -66,18 +67,21 @@ fn main() -> fjall::Result<()> {
     items.insert(
         "a",
         serde_json::to_string(&Record { id: 1, ttl: 1 }).unwrap(),
+        Buffer,
     )?;
     items.insert(
         "b",
         serde_json::to_string(&Record { id: 2, ttl: 10 }).unwrap(),
+        Buffer,
     )?;
     items.insert(
         "c",
         serde_json::to_string(&Record { id: 3, ttl: 15 }).unwrap(),
+        Buffer,
     )?;
-    items.insert("d", "dsadasdasd")?;
-    items.insert("e", &[255])?;
-    items.rotate_memtable_and_wait()?;
+    items.insert("d", "dsadasdasd", Buffer)?;
+    items.insert("e", &[255], Buffer)?;
+    db.flush_all()?;
 
     items.major_compact()?;
     assert!(items.contains_key("a")?);

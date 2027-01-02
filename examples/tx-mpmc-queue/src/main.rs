@@ -1,4 +1,5 @@
-use fjall::{PersistMode, Readable, SingleWriterTxDatabase};
+use fjall::{DurabilityLevel, Readable, SingleWriterTxDatabase};
+use fjall::DurabilityLevel::Buffer;
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicUsize, Ordering::Relaxed},
@@ -34,7 +35,11 @@ fn main() -> fjall::Result<()> {
                 for _ in 0..PRODUCING_COUNT {
                     let task_id = scru128::new_string();
 
-                    tasks.insert(&task_id, &task_id)?;
+                    {
+                        let mut tx = db.write_tx();
+                        tx.insert(&tasks, &task_id, &task_id);
+                        tx.commit(Buffer)?;
+                    }
 
                     println!("producer {idx} created task {task_id}");
 
@@ -72,7 +77,7 @@ fn main() -> fjall::Result<()> {
 
                         tx.remove_weak(&tasks, key);
 
-                        tx.commit()?;
+                        tx.commit(Buffer)?;
 
                         println!("consumer {idx} completed task {task_id}");
 

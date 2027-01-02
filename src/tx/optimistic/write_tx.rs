@@ -5,19 +5,17 @@
 use crate::{
     snapshot_nonce::SnapshotNonce,
     tx::{
-        optimistic::{
-            conflict_manager::ConflictManager,
-            oracle::{CommitOutcome, Oracle},
-        },
+        optimistic::{conflict_manager::ConflictManager, oracle::Oracle},
         write_tx::BaseTransaction,
     },
-    Database, Guard, Iter, Keyspace, PersistMode, Readable,
+    write_pipeline::OptimisticConflictCheck,
+    Database, DurabilityLevel, Guard, Iter, Keyspace, Readable,
 };
-use lsm_tree::{Slice, UserKey, UserValue};
+use lsm_tree::{UserKey, UserValue};
 use std::{
     fmt,
     ops::{Bound, RangeBounds, RangeFull},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 /// Transaction conflict
@@ -50,7 +48,7 @@ impl fmt::Display for Conflict {
 #[clippy::has_significant_drop]
 pub struct WriteTransaction {
     inner: BaseTransaction,
-    cm: ConflictManager,
+    cm: Mutex<ConflictManager>,
     oracle: Arc<Oracle>,
 }
 
@@ -64,7 +62,10 @@ impl Readable for WriteTransaction {
 
         let res = self.inner.get(keyspace, key.as_ref())?;
 
-        self.cm.mark_read(keyspace.id, key.as_ref().into());
+        self.cm
+            .lock()
+            .expect("lock is poisoned")
+            .mark_read(keyspace.id, key.as_ref().into());
 
         Ok(res)
     }
@@ -78,7 +79,10 @@ impl Readable for WriteTransaction {
 
         let contains = self.inner.contains_key(keyspace, key.as_ref())?;
 
-        self.cm.mark_read(keyspace.id, key.as_ref().into());
+        self.cm
+            .lock()
+            .expect("lock is poisoned")
+            .mark_read(keyspace.id, key.as_ref().into());
 
         Ok(contains)
     }
@@ -101,13 +105,20 @@ impl Readable for WriteTransaction {
 
         let size = self.inner.size_of(keyspace, key)?;
 
-        self.cm.mark_read(keyspace.id, key.into());
+        self.cm
+            .lock()
+            .expect("lock is poisoned")
+            .mark_read(keyspace.id, key.into());
 
         Ok(size)
     }
 
     fn iter(&self, keyspace: impl AsRef<Keyspace>) -> Iter {
-        self.cm.mark_range(keyspace.as_ref().id, RangeFull);
+        self.cm
+            .lock()
+            .expect("lock is poisoned")
+            .mark_range(keyspace.as_ref().id, RangeFull);
+
         self.inner.iter(keyspace)
     }
 
@@ -116,10 +127,13 @@ impl Readable for WriteTransaction {
         keyspace: impl AsRef<Keyspace>,
         range: R,
     ) -> Iter {
-        let start: Bound<Slice> = range.start_bound().map(|k| k.as_ref().into());
-        let end: Bound<Slice> = range.end_bound().map(|k| k.as_ref().into());
+        let start: Bound<UserKey> = range.start_bound().map(|k| k.as_ref().into());
+        let end = range.end_bound().map(|k| k.as_ref().into());
 
-        self.cm.mark_range(keyspace.as_ref().id, (start, end));
+        self.cm
+            .lock()
+            .expect("lock is poisoned")
+            .mark_range(keyspace.as_ref().id, (start, end));
 
         self.inner.range(keyspace, range)
     }
@@ -133,36 +147,31 @@ impl WriteTransaction {
     pub(crate) fn new(db: Database, nonce: SnapshotNonce, oracle: Arc<Oracle>) -> Self {
         Self {
             inner: BaseTransaction::new(db, nonce),
-            cm: ConflictManager::default(),
+            cm: Mutex::default(),
             oracle,
         }
-    }
-
-    /// Sets the durability level.
-    #[must_use]
-    pub fn durability(mut self, mode: Option<PersistMode>) -> Self {
-        self.inner = self.inner.durability(mode);
-        self
     }
 
     /// Removes an item and returns its value if it existed.
     ///
     /// ```
-    /// # use fjall::{OptimisticTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, OptimisticTxDatabase, KeyspaceCreateOptions, Readable};
     /// # use std::sync::Arc;
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = OptimisticTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx()?;
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx()?;
     ///
     /// let taken = tx.take(&tree, "a")?.unwrap();
     /// assert_eq!(b"abc", &*taken);
-    /// tx.commit()?;
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert!(item.is_none());
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -186,41 +195,45 @@ impl WriteTransaction {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{OptimisticTxDatabase, KeyspaceCreateOptions, Readable, Slice};
+    /// # use fjall::{DurabilityLevel, OptimisticTxDatabase, KeyspaceCreateOptions, Readable, Slice};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = OptimisticTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx()?;
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx()?;
     ///
     /// let updated = tx.update_fetch(&tree, "a", |_| Some(Slice::from(*b"def")))?.unwrap();
     /// assert_eq!(b"def", &*updated);
-    /// tx.commit()?;
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert_eq!(Some("def".as_bytes().into()), item);
     /// #
     /// # Ok::<(), fjall::Error>(())
     /// ```
     ///
     /// ```
-    /// # use fjall::{OptimisticTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, OptimisticTxDatabase, KeyspaceCreateOptions, Readable};
     /// # use std::sync::Arc;
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = OptimisticTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx()?;
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx()?;
     ///
     /// let updated = tx.update_fetch(&tree, "a", |_| None)?;
     /// assert!(updated.is_none());
-    /// tx.commit()?;
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert!(item.is_none());
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -240,8 +253,9 @@ impl WriteTransaction {
 
         let updated = self.inner.update_fetch(keyspace, key.clone(), f)?;
 
-        self.cm.mark_read(keyspace.id, key.clone());
-        self.cm.mark_conflict(keyspace.id, key);
+        let mut cm = self.cm.lock().expect("lock is poisoned");
+        cm.mark_read(keyspace.id, key.clone());
+        cm.mark_conflict(keyspace.id, key);
 
         Ok(updated)
     }
@@ -253,41 +267,45 @@ impl WriteTransaction {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{OptimisticTxDatabase, KeyspaceCreateOptions, Readable, Slice};
+    /// # use fjall::{DurabilityLevel, OptimisticTxDatabase, KeyspaceCreateOptions, Readable, Slice};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = OptimisticTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx()?;
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx()?;
     ///
     /// let prev = tx.fetch_update(&tree, "a", |_| Some(Slice::from(*b"def")))?.unwrap();
     /// assert_eq!(b"abc", &*prev);
-    /// tx.commit()?;
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert_eq!(Some("def".as_bytes().into()), item);
     /// #
     /// # Ok::<(), fjall::Error>(())
     /// ```
     ///
     /// ```
-    /// # use fjall::{OptimisticTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, OptimisticTxDatabase, KeyspaceCreateOptions, Readable};
     /// # use std::sync::Arc;
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = OptimisticTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "abc")?;
+    /// let mut tx = db.write_tx()?;
+    /// tx.insert(&tree, "a", "abc");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
     /// let mut tx = db.write_tx()?;
     ///
     /// let prev = tx.fetch_update(&tree, "a", |_| None)?.unwrap();
     /// assert_eq!(b"abc", &*prev);
-    /// tx.commit()?;
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// let item = tree.get("a")?;
+    /// let item = db.read_tx().get(&tree, "a")?;
     /// assert!(item.is_none());
     /// #
     /// # Ok::<(), fjall::Error>(())
@@ -307,15 +325,16 @@ impl WriteTransaction {
 
         let prev = self.inner.fetch_update(keyspace, key.clone(), f)?;
 
-        self.cm.mark_read(keyspace.id, key.clone());
-        self.cm.mark_conflict(keyspace.id, key);
+        let mut cm = self.cm.lock().expect("lock is poisoned");
+        cm.mark_read(keyspace.id, key.clone());
+        cm.mark_conflict(keyspace.id, key);
 
         Ok(prev)
     }
 
     /// Inserts a key-value pair into the keyspace.
     ///
-    /// Keys may be up to 65536 bytes long, values up to 2^32 bytes.
+    /// Keys may be up to 65535 bytes long, values up to 512 MiB.
     /// Shorter keys and values result in better performance.
     ///
     /// If the key already exists, the item will be overwritten.
@@ -323,13 +342,15 @@ impl WriteTransaction {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{OptimisticTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, OptimisticTxDatabase, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = OptimisticTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "previous_value")?;
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// let mut tx = db.write_tx()?;
+    /// tx.insert(&tree, "a", "previous_value");
+    /// tx.commit(DurabilityLevel::Buffer)?;
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     ///
     /// let mut tx = db.write_tx()?;
     /// tx.insert(&tree, "a", "new_value");
@@ -337,7 +358,7 @@ impl WriteTransaction {
     /// drop(tx);
     ///
     /// // Write was not committed
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     /// #
     /// # Ok::<(), fjall::Error>(())
     /// ```
@@ -351,24 +372,30 @@ impl WriteTransaction {
         let key: UserKey = key.into();
 
         self.inner.insert(keyspace, key.clone(), value);
-        self.cm.mark_conflict(keyspace.id, key);
+
+        self.cm
+            .lock()
+            .expect("lock is poisoned")
+            .mark_conflict(keyspace.id, key);
     }
 
     /// Removes an item from the keyspace.
     ///
-    /// The key may be up to 65536 bytes long.
+    /// The key may be up to 65535 bytes long.
     /// Shorter keys result in better performance.
     ///
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{OptimisticTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, OptimisticTxDatabase, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = OptimisticTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "previous_value")?;
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// let mut tx = db.write_tx()?;
+    /// tx.insert(&tree, "a", "previous_value");
+    /// tx.commit(DurabilityLevel::Buffer)?;
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     ///
     /// let mut tx = db.write_tx()?;
     /// tx.remove(&tree, "a");
@@ -380,7 +407,7 @@ impl WriteTransaction {
     /// drop(tx);
     ///
     /// // Deletion was not committed
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     /// #
     /// # Ok::<(), fjall::Error>(())
     /// ```
@@ -389,7 +416,10 @@ impl WriteTransaction {
         let key: UserKey = key.into();
 
         self.inner.remove(keyspace, key.clone());
-        self.cm.mark_conflict(keyspace.id, key);
+        self.cm
+            .lock()
+            .expect("lock is poisoned")
+            .mark_conflict(keyspace.id, key);
     }
 
     /// Removes an item from the keyspace, leaving behind a weak tombstone.
@@ -406,13 +436,15 @@ impl WriteTransaction {
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{OptimisticTxDatabase, KeyspaceCreateOptions, Readable};
+    /// # use fjall::{DurabilityLevel, OptimisticTxDatabase, KeyspaceCreateOptions, Readable};
     /// #
     /// # let folder = tempfile::tempdir()?;
     /// # let db = OptimisticTxDatabase::builder(folder).open()?;
     /// # let tree = db.keyspace("default", KeyspaceCreateOptions::default)?;
-    /// tree.insert("a", "previous_value")?;
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// let mut tx = db.write_tx()?;
+    /// tx.insert(&tree, "a", "previous_value");
+    /// tx.commit(DurabilityLevel::Buffer)?;
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     ///
     /// let mut tx = db.write_tx()?;
     /// tx.remove_weak(&tree, "a");
@@ -424,7 +456,7 @@ impl WriteTransaction {
     /// drop(tx);
     ///
     /// // Deletion was not committed
-    /// assert_eq!(b"previous_value", &*tree.get("a")?.unwrap());
+    /// assert_eq!(b"previous_value", &*db.read_tx().get(&tree, "a")?.unwrap());
     /// #
     /// # Ok::<(), fjall::Error>(())
     /// ```
@@ -434,30 +466,41 @@ impl WriteTransaction {
         let key: UserKey = key.into();
 
         self.inner.remove_weak(keyspace, key.clone());
-        self.cm.mark_conflict(keyspace.id, key);
+        self.cm
+            .lock()
+            .expect("lock is poisoned")
+            .mark_conflict(keyspace.id, key);
     }
 
-    /// Commits the transaction.
+    /// Commits the transaction, with the given durability level.
     ///
     /// # Errors
     ///
     /// Will return `Err` if an IO error occurs.
-    pub fn commit(self) -> crate::Result<Result<(), Conflict>> {
+    pub fn commit(self, durability: DurabilityLevel) -> crate::Result<Result<(), Conflict>> {
         // NOTE: We have no write set, so we are basically
         // a read-only transaction, so nothing to do here
         if self.inner.memtables.is_empty() {
             return Ok(Ok(()));
         }
 
-        let oracle = self.oracle.clone();
+        let db = self.inner.db.clone();
+        let instant = self.inner.nonce.instant;
 
-        match oracle.with_commit(self.inner.nonce.instant, self.cm, move || {
-            self.inner.commit()
-        })? {
-            CommitOutcome::Ok => Ok(Ok(())),
-            CommitOutcome::Aborted(e) => Err(e),
-            CommitOutcome::Conflicted => Ok(Err(Conflict)),
-        }
+        // NOTE: Hold the snapshot nonce until the end of the function
+        let (batch, _nonce) = self.inner.into_batch();
+
+        db.supervisor.write_pipeline.commit(Arc::new(
+            crate::write_pipeline::WriteRecord::new(
+                crate::write_pipeline::WriteRecordPayload::Multiple(batch.data),
+            )
+            .with_occ(OptimisticConflictCheck::new(
+                self.oracle.clone(),
+                instant,
+                std::mem::take(&mut self.cm.lock().expect("lock is poisoned")),
+            ))
+            .durability(durability),
+        ))
     }
 
     /// More explicit alternative to dropping the transaction
@@ -470,7 +513,8 @@ impl WriteTransaction {
 #[cfg(test)]
 mod tests {
     use crate::{
-        Conflict, KeyspaceCreateOptions, OptimisticTxDatabase, OptimisticTxKeyspace, Readable,
+        Conflict, DurabilityLevel::Buffer, KeyspaceCreateOptions, OptimisticTxDatabase,
+        OptimisticTxKeyspace, Readable,
     };
     use tempfile::TempDir;
     use test_log::test;
@@ -485,8 +529,12 @@ mod tests {
 
     impl TestEnv {
         fn seed_hermitage_data(&self) -> crate::Result<()> {
-            self.tree.insert([1u8], [10u8])?;
-            self.tree.insert([2u8], [20u8])?;
+            self.tree
+                .inner()
+                .insert([1u8], [10u8], crate::DurabilityLevel::Buffer)?;
+            self.tree
+                .inner()
+                .insert([2u8], [20u8], crate::DurabilityLevel::Buffer)?;
             Ok(())
         }
     }
@@ -505,8 +553,8 @@ mod tests {
         for (initial, expected_size) in [(Some("x"), Some(1)), (Some(""), Some(0)), (None, None)] {
             let env = setup()?;
             if let Some(value) = initial {
-                env.tree.insert("a", value)?;
-                env.tree.insert("b", value)?;
+                env.tree.inner().insert("a", value, Buffer)?;
+                env.tree.inner().insert("b", value, Buffer)?;
             }
 
             let mut tx1 = env.db.write_tx()?;
@@ -518,12 +566,12 @@ mod tests {
             assert_eq!(tx2.size_of(&env.tree, "a")?, expected_size);
             tx2.insert(&env.tree, "b", "bb");
 
-            tx1.commit()??;
+            tx1.commit(Buffer)??;
             // The snapshot still returns the old size, but committing must conflict.
             assert_eq!(tx2.size_of(&env.tree, "a")?, expected_size);
-            assert!(matches!(tx2.commit()?, Err(Conflict)));
-            assert_eq!(env.tree.get("a")?, Some("aa".into()));
-            assert_eq!(env.tree.get("b")?, initial.map(Into::into));
+            assert!(matches!(tx2.commit(Buffer)?, Err(Conflict)));
+            assert_eq!(env.tree.inner().get("a")?, Some("aa".into()));
+            assert_eq!(env.tree.inner().get("b")?, initial.map(Into::into));
         }
 
         Ok(())
@@ -532,7 +580,7 @@ mod tests {
     #[test]
     fn tx_ssi_size_of_deleted_key() -> Result<(), Box<dyn std::error::Error>> {
         let env = setup()?;
-        env.tree.insert("a", "abc")?;
+        env.tree.inner().insert("a", "abc", Buffer)?;
 
         let mut tx = env.db.write_tx()?;
         assert_eq!(tx.size_of(&env.tree, "a")?, Some(3));
@@ -540,11 +588,11 @@ mod tests {
 
         let mut other = env.db.write_tx()?;
         other.remove(&env.tree, "a");
-        other.commit()??;
+        other.commit(Buffer)??;
 
-        assert!(matches!(tx.commit()?, Err(Conflict)));
-        assert_eq!(env.tree.get("a")?, None);
-        assert_eq!(env.tree.get("result")?, None);
+        assert!(matches!(tx.commit(Buffer)?, Err(Conflict)));
+        assert_eq!(env.tree.inner().get("a")?, None);
+        assert_eq!(env.tree.inner().get("result")?, None);
 
         Ok(())
     }
@@ -553,7 +601,7 @@ mod tests {
     fn tx_ssi_size_of_unrelated_writes() -> Result<(), Box<dyn std::error::Error>> {
         let env = setup()?;
         let other_tree = env.db.keyspace("other", KeyspaceCreateOptions::default)?;
-        env.tree.insert("a", "abc")?;
+        env.tree.inner().insert("a", "abc", Buffer)?;
 
         let mut tx = env.db.write_tx()?;
         assert_eq!(tx.size_of(&env.tree, "a")?, Some(3));
@@ -563,10 +611,51 @@ mod tests {
         let mut other = env.db.write_tx()?;
         other.insert(&env.tree, "b", "changed");
         other.insert(&other_tree, "a", "changed");
-        other.commit()??;
+        other.commit(Buffer)??;
 
-        tx.commit()??;
-        assert_eq!(env.tree.get("result")?, Some("ab".into()));
+        tx.commit(Buffer)??;
+        assert_eq!(env.tree.inner().get("result")?, Some("ab".into()));
+
+        Ok(())
+    }
+
+    #[test]
+    fn tx_ssi_empty_range() -> Result<(), Box<dyn std::error::Error>> {
+        use std::ops::Bound::{Excluded, Included};
+
+        let env = setup()?;
+
+        for bounds in [
+            (Included("z"), Included("a")),
+            (Excluded("a"), Excluded("a")),
+        ] {
+            let mut tx = env.db.write_tx()?;
+            assert!(tx.range::<&str, _>(&env.tree, bounds).next().is_none());
+
+            let mut other = env.db.write_tx()?;
+            other.insert(&env.tree, "a", "concurrent write");
+            other.commit(Buffer)??;
+
+            tx.insert(&env.tree, "result", "committed");
+            tx.commit(Buffer)??;
+
+            let snapshot = env.db.snapshot();
+            assert_eq!(
+                Some(b"committed".as_slice()),
+                snapshot.get(&env.tree, "result")?.as_deref(),
+            );
+        }
+
+        // An inclusive singleton still conflicts, even if the snapshot lacks the key
+        let mut tx = env.db.write_tx()?;
+        assert!(tx.range(&env.tree, "new"..="new").next().is_none());
+
+        let mut other = env.db.write_tx()?;
+        other.insert(&env.tree, "new", "concurrent write");
+        other.commit(Buffer)??;
+
+        tx.insert(&env.tree, "result", "must not commit");
+        assert!(matches!(tx.commit(Buffer)?, Err(Conflict)));
 
         Ok(())
     }
@@ -581,7 +670,7 @@ mod tests {
         tx.insert(env.tree.inner(), "a1", 10u64.to_be_bytes());
         tx.insert(env.tree.inner(), "b1", 100u64.to_be_bytes());
         tx.insert(env.tree.inner(), "b2", 200u64.to_be_bytes());
-        tx.commit()??;
+        tx.commit(Buffer)??;
 
         let mut tx1 = env.db.write_tx()?;
         let val = tx1
@@ -610,8 +699,8 @@ mod tests {
             .sum::<u64>();
         tx2.insert(env.tree.inner(), "a3", 300u64.to_be_bytes());
         assert_eq!(300, val);
-        tx2.commit()??;
-        assert!(matches!(tx1.commit()?, Err(Conflict)));
+        tx2.commit(Buffer)??;
+        assert!(matches!(tx1.commit(Buffer)?, Err(Conflict)));
 
         let tx3 = env.db.write_tx()?;
         let val = tx3
@@ -642,7 +731,7 @@ mod tests {
         let mut tx = env.db.write_tx()?;
         tx.insert(env.tree.inner(), "b1", 100u64.to_be_bytes());
         tx.insert(env.tree.inner(), "b2", 200u64.to_be_bytes());
-        tx.commit()??;
+        tx.commit(Buffer)??;
 
         let mut tx1 = env.db.write_tx()?;
         let val = tx1
@@ -671,8 +760,8 @@ mod tests {
             .sum::<u64>();
         tx2.insert(env.tree.inner(), "a3", 300u64.to_be_bytes());
         assert_eq!(300, val);
-        tx2.commit()??;
-        assert!(matches!(tx1.commit()?, Err(Conflict)));
+        tx2.commit(Buffer)??;
+        assert!(matches!(tx1.commit(Buffer)?, Err(Conflict)));
 
         let tx3 = env.db.write_tx()?;
         let val = tx3
@@ -703,13 +792,13 @@ mod tests {
 
         tx1.insert(env.tree.inner(), "hello", "world");
 
-        tx1.commit()??;
-        assert!(env.tree.contains_key("hello")?);
+        tx1.commit(Buffer)??;
+        assert!(env.tree.inner().contains_key("hello")?);
 
         assert_eq!(tx2.get(env.tree.inner(), "hello")?, None);
 
         tx2.insert(env.tree.inner(), "hello", "world2");
-        assert!(matches!(tx2.commit()?, Err(Conflict)));
+        assert!(matches!(tx2.commit(Buffer)?, Err(Conflict)));
 
         let mut tx1 = env.db.write_tx()?;
         let mut tx2 = env.db.write_tx()?;
@@ -718,9 +807,9 @@ mod tests {
         tx2.insert(env.tree.inner(), "hello", "world2");
 
         tx1.insert(env.tree.inner(), "hello2", "world1");
-        tx1.commit()??;
+        tx1.commit(Buffer)??;
 
-        tx2.commit()??;
+        tx2.commit(Buffer)??;
 
         Ok(())
     }
@@ -737,13 +826,13 @@ mod tests {
         tx1.insert(env.tree.inner(), "a", "a");
         tx2.insert(env.tree.inner(), "b", "c");
         tx1.insert(env.tree.inner(), "b", "b");
-        tx1.commit()??;
+        tx1.commit(Buffer)??;
 
         tx2.insert(env.tree.inner(), "a", "c");
 
-        tx2.commit()??;
-        assert_eq!(b"c", &*env.tree.get("a")?.unwrap());
-        assert_eq!(b"c", &*env.tree.get("b")?.unwrap());
+        tx2.commit(Buffer)??;
+        assert_eq!(b"c", &*env.tree.inner().get("a")?.unwrap());
+        assert_eq!(b"c", &*env.tree.inner().get("b")?.unwrap());
 
         Ok(())
     }
@@ -753,8 +842,12 @@ mod tests {
     fn tx_ssi_swap() -> Result<(), Box<dyn std::error::Error>> {
         let env = setup()?;
 
-        env.tree.insert("x", "x")?;
-        env.tree.insert("y", "y")?;
+        env.tree
+            .inner()
+            .insert("x", "x", crate::DurabilityLevel::Buffer)?;
+        env.tree
+            .inner()
+            .insert("y", "y", crate::DurabilityLevel::Buffer)?;
 
         let mut tx1 = env.db.write_tx()?;
         let mut tx2 = env.db.write_tx()?;
@@ -769,8 +862,8 @@ mod tests {
             tx2.insert(env.tree.inner(), "x", y);
         }
 
-        tx1.commit()??;
-        assert!(matches!(tx2.commit()?, Err(Conflict)));
+        tx1.commit(Buffer)??;
+        assert!(matches!(tx2.commit(Buffer)?, Err(Conflict)));
 
         Ok(())
     }
@@ -786,15 +879,15 @@ mod tests {
         t1.insert(env.tree.inner(), [1u8], [11u8]);
         t2.insert(env.tree.inner(), [1u8], [12u8]);
         t1.insert(env.tree.inner(), [2u8], [21u8]);
-        t1.commit()??;
+        t1.commit(Buffer)??;
 
-        assert_eq!(env.tree.get([1u8])?, Some([11u8].into()));
+        assert_eq!(env.tree.inner().get([1u8])?, Some([11u8].into()));
 
         t2.insert(env.tree.inner(), [2u8], [22u8]);
-        t2.commit()??;
+        t2.commit(Buffer)??;
 
-        assert_eq!(env.tree.get([1u8])?, Some([12u8].into()));
-        assert_eq!(env.tree.get([2u8])?, Some([22u8].into()));
+        assert_eq!(env.tree.inner().get([1u8])?, Some([12u8].into()));
+        assert_eq!(env.tree.inner().get([2u8])?, Some([22u8].into()));
 
         Ok(())
     }
@@ -815,7 +908,7 @@ mod tests {
 
         assert_eq!(t2.get(env.tree.inner(), [1u8])?, Some([10u8].into()));
 
-        t2.commit()??;
+        t2.commit(Buffer)??;
 
         Ok(())
     }
@@ -845,7 +938,7 @@ mod tests {
             v.and_then(|v| v.first().copied()).map(|v| [v + 5].into())
         })?;
         assert_eq!(new, Some([25u8].into()));
-        t2.commit()??;
+        t2.commit(Buffer)??;
 
         let t3 = env.db.write_tx()?;
         {
@@ -861,11 +954,11 @@ mod tests {
             assert!(iter.next().is_none());
         }
 
-        t3.commit()??;
+        t3.commit(Buffer)??;
 
         t1.insert(env.tree.inner(), [1u8], [0u8]);
 
-        assert!(matches!(t1.commit()?, Err(Conflict)));
+        assert!(matches!(t1.commit(Buffer)?, Err(Conflict)));
 
         Ok(())
     }
@@ -882,10 +975,11 @@ mod tests {
         let old = t2.fetch_update(env.tree.inner(), "hello", |_| Some("world2".into()))?;
         assert_eq!(old, None);
 
-        t1.commit()??;
-        assert!(matches!(t2.commit()?, Err(Conflict)));
+        t1.commit(Buffer)??;
 
-        assert_eq!(env.tree.get("hello")?, Some("world".into()));
+        assert!(matches!(t2.commit(Buffer)?, Err(Conflict)));
+
+        assert_eq!(env.tree.inner().get("hello")?, Some("world".into()));
 
         let mut t1 = env.db.write_tx()?;
         let mut t2 = env.db.write_tx()?;
@@ -895,11 +989,14 @@ mod tests {
         let new = t2.update_fetch(env.tree.inner(), "hello2", |_| Some("world2".into()))?;
         assert_eq!(new, Some("world2".into()));
 
-        t1.commit()??;
-        t2.commit()??;
+        eprintln!("committing txn 1");
+        t1.commit(Buffer)??;
+        eprintln!("committing txn 2");
+        t2.commit(Buffer)??;
+        eprintln!("committed txn 2");
 
-        assert_eq!(env.tree.get("hello")?, Some("world3".into()));
-        assert_eq!(env.tree.get("hello2")?, Some("world2".into()));
+        assert_eq!(env.tree.inner().get("hello")?, Some("world3".into()));
+        assert_eq!(env.tree.inner().get("hello2")?, Some("world2".into()));
 
         Ok(())
     }
@@ -917,8 +1014,8 @@ mod tests {
         // insert a key INSIDE the range read by t1
         t2.insert(env.tree.inner(), "hello", "world");
 
-        t2.commit()??;
-        assert!(matches!(t1.commit()?, Err(Conflict)));
+        t2.commit(Buffer)??;
+        assert!(matches!(t1.commit(Buffer)?, Err(Conflict)));
 
         let mut t1 = env.db.write_tx()?;
         let mut t2 = env.db.write_tx()?;
@@ -929,8 +1026,8 @@ mod tests {
         // insert a key OUTSIDE the range read by t1
         t2.insert(env.tree.inner(), "hello2", "world");
 
-        t2.commit()??;
-        t1.commit()??;
+        t2.commit(Buffer)??;
+        t1.commit(Buffer)??;
 
         Ok(())
     }
@@ -948,8 +1045,8 @@ mod tests {
         // insert a key MATCHING the prefix read by t1
         t2.insert(env.tree.inner(), "hello", "world");
 
-        t2.commit()??;
-        assert!(matches!(t1.commit()?, Err(Conflict)));
+        t2.commit(Buffer)??;
+        assert!(matches!(t1.commit(Buffer)?, Err(Conflict)));
 
         let mut t1 = env.db.write_tx()?;
         let mut t2 = env.db.write_tx()?;
@@ -960,8 +1057,8 @@ mod tests {
         // insert a key NOT MATCHING the range read by t1
         t2.insert(env.tree.inner(), "foobar", "world");
 
-        t2.commit()??;
-        t1.commit()??;
+        t2.commit(Buffer)??;
+        t1.commit(Buffer)??;
 
         Ok(())
     }

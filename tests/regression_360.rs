@@ -20,7 +20,7 @@ fn issue_360_meta_keyspace_seqno_restored() -> fjall::Result<()> {
         // so no flush is involved.
         for i in 0..20 {
             let keyspace = db.keyspace(&format!("k{i}"), fjall::KeyspaceCreateOptions::default)?;
-            keyspace.insert("k", "v")?;
+            keyspace.insert("k", "v", fjall::DurabilityLevel::Buffer)?;
         }
 
         let a = db.keyspace("a", fjall::KeyspaceCreateOptions::default)?;
@@ -35,7 +35,7 @@ fn issue_360_meta_keyspace_seqno_restored() -> fjall::Result<()> {
         // entry already present in the meta keyspace, including the
         // tombstone of "a".
         let b = db.keyspace("b", fjall::KeyspaceCreateOptions::default)?;
-        b.insert("hello", "world")?;
+        b.insert("hello", "world", fjall::DurabilityLevel::Buffer)?;
     }
 
     {

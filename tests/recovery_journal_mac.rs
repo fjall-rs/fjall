@@ -2,7 +2,7 @@ use fjall::Database;
 use test_log::test;
 
 #[test]
-fn db_journal_recovery_mac_ds_store() -> fjall::Result<()> {
+fn wal_recovery_mac_ds_store() -> fjall::Result<()> {
     let folder = tempfile::tempdir()?;
 
     {
@@ -19,7 +19,7 @@ fn db_journal_recovery_mac_ds_store() -> fjall::Result<()> {
 }
 
 #[test]
-fn db_journal_recovery_mac_underscore_file() -> fjall::Result<()> {
+fn wal_recovery_mac_underscore_file() -> fjall::Result<()> {
     let folder = tempfile::tempdir()?;
 
     {

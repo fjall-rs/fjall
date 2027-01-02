@@ -3,16 +3,19 @@
 // (found in the LICENSE-* files in the repository)
 
 mod keyspace;
+mod lock;
 mod write_tx;
 
+#[cfg(test)]
+#[expect(clippy::expect_used)]
+mod tests;
+
 use crate::{
-    builder::Openable, keyspace::KeyspaceKey, Config, Database, KeyspaceCreateOptions, PersistMode,
-    Snapshot,
+    builder::Openable, keyspace::KeyspaceKey, Config, Database, DurabilityLevel,
+    KeyspaceCreateOptions, Snapshot,
 };
-use std::{
-    path::Path,
-    sync::{Arc, Mutex},
-};
+use lock::SingleWriterLock;
+use std::{path::Path, sync::Arc};
 
 pub use keyspace::SingleWriterTxKeyspace;
 pub use write_tx::WriteTransaction;
@@ -24,7 +27,7 @@ pub type SingleWriterTxDatabaseBuilder = crate::DatabaseBuilder<SingleWriterTxDa
 #[derive(Clone)]
 pub struct SingleWriterTxDatabase {
     pub(crate) inner: Database,
-    single_writer_lock: Arc<Mutex<()>>,
+    single_writer_lock: Arc<SingleWriterLock>,
 }
 
 impl Openable for SingleWriterTxDatabase {
@@ -53,47 +56,47 @@ impl SingleWriterTxDatabase {
 
     /// Starts a new writeable transaction.
     #[must_use]
-    #[expect(clippy::missing_panics_doc)]
-    pub fn write_tx(&self) -> WriteTransaction<'_> {
-        #[expect(clippy::expect_used)]
-        let guard = self.single_writer_lock.lock().expect("poisoned tx lock");
+    pub fn write_tx(&self) -> WriteTransaction {
+        let guard = self.single_writer_lock.lock();
 
-        let mut write_tx = WriteTransaction::new(
+        WriteTransaction::new(
             self.clone(),
             self.inner.supervisor.snapshot_tracker.open(),
             guard,
-        );
-
-        if !self.inner.config.manual_journal_persist {
-            write_tx = write_tx.durability(Some(PersistMode::Buffer));
-        }
-
-        write_tx
+        )
     }
 
-    /// Starts a new read-only transaction (a.k.a. [`Snapshot`]).
+    /// Acquires a snapshot for read isolation, a.k.a. "read transaction".
+    #[must_use]
+    pub fn snapshot(&self) -> Snapshot {
+        self.inner.snapshot()
+    }
+
+    /// Alias for [`TxDatabase::snapshot`].
     #[must_use]
     pub fn read_tx(&self) -> Snapshot {
         self.inner.snapshot()
     }
 
-    /// Flushes the active journal. The durability depends on the [`PersistMode`]
-    /// used.
+    /// Flushes the active write-ahead log.
+    /// The durability depends on the [`DurabilityLevel`] used.
     ///
-    /// Persisting only affects durability, NOT consistency! Even without flushing
-    /// data is crash-safe.
+    /// Persisting only affects durability, NOT consistency!
+    /// Even without flushing the database is crash-safe.
     ///
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{PersistMode, SingleWriterTxDatabase, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, SingleWriterTxDatabase, KeyspaceCreateOptions};
     /// # let folder = tempfile::tempdir()?;
     /// let db = SingleWriterTxDatabase::builder(folder).open()?;
     /// let items = db.keyspace("my_items", KeyspaceCreateOptions::default)?;
     ///
-    /// items.insert("a", "hello")?;
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&items, "a", "hello");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// db.persist(PersistMode::SyncAll)?;
+    /// db.persist(DurabilityLevel::SyncAll)?;
     /// #
     /// # Ok::<_, fjall::Error>(())
     /// ```
@@ -101,8 +104,36 @@ impl SingleWriterTxDatabase {
     /// # Errors
     ///
     /// Returns error, if an IO error occurred.
-    pub fn persist(&self, mode: PersistMode) -> crate::Result<()> {
+    pub fn persist(&self, mode: DurabilityLevel) -> crate::Result<()> {
         self.inner.persist(mode)
+    }
+
+    /// Synchronously flushes all keyspaces into LSM-tree tables and starts a new write-ahead log fragment.
+    ///
+    /// See [`Database::flush_all`] for details.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use fjall::{DurabilityLevel, KeyspaceCreateOptions, SingleWriterTxDatabase};
+    /// # let folder = tempfile::tempdir()?;
+    /// let db = SingleWriterTxDatabase::builder(folder).open()?;
+    /// let items = db.keyspace("my_items", KeyspaceCreateOptions::default)?;
+    ///
+    /// let mut tx = db.write_tx();
+    /// tx.insert(&items, "a", "hello");
+    /// tx.commit(DurabilityLevel::Buffer)?;
+    /// db.flush_all()?;
+    /// # assert_eq!(1, items.inner().table_count());
+    /// #
+    /// # Ok::<_, fjall::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if flushing fails.
+    pub fn flush_all(&self) -> crate::Result<()> {
+        self.inner.flush_all()
     }
 
     /// Creates or opens a keyspace.
@@ -126,10 +157,7 @@ impl SingleWriterTxDatabase {
     ) -> crate::Result<SingleWriterTxKeyspace> {
         let keyspace = self.inner.keyspace(name, create_options)?;
 
-        Ok(SingleWriterTxKeyspace {
-            inner: keyspace,
-            db: self.clone(),
-        })
+        Ok(SingleWriterTxKeyspace { inner: keyspace })
     }
 
     /// Returns the number of keyspaces.
@@ -150,25 +178,10 @@ impl SingleWriterTxDatabase {
         self.inner.keyspace_exists(name)
     }
 
-    /// Returns the current write buffer size (active + sealed memtables).
+    /// Returns runtime statistics and the disk usage of the database.
     #[must_use]
-    pub fn write_buffer_size(&self) -> u64 {
-        self.inner.write_buffer_size()
-    }
-
-    /// Returns the number of journal fragments on disk.
-    #[must_use]
-    pub fn journal_count(&self) -> usize {
-        self.inner.journal_count()
-    }
-
-    /// Returns the disk space usage of the entire database.
-    ///
-    /// # Errors
-    ///
-    /// Returns error, if an IO error occurred.
-    pub fn disk_space(&self) -> crate::Result<u64> {
-        self.inner.disk_space()
+    pub fn stats(&self) -> crate::DatabaseStats<'_> {
+        self.inner.stats()
     }
 
     /// Opens a database in the given directory.

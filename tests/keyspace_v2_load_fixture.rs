@@ -1,4 +1,4 @@
-use fjall::{Database, FormatVersion, JournalRecoveryError};
+use fjall::{Database, FormatVersion};
 use test_log::test;
 
 #[test]
@@ -7,10 +7,10 @@ fn db_load_v2() -> fjall::Result<()> {
 
     let result = Database::builder(folder).open();
 
-    matches!(
+    assert!(matches!(
         result,
         Err(fjall::Error::InvalidVersion(Some(FormatVersion::V2)))
-    );
+    ));
 
     Ok(())
 }
@@ -21,12 +21,10 @@ fn db_load_v2_corrupt_journal() -> fjall::Result<()> {
 
     let result = Database::builder(folder).open();
 
-    matches!(
+    assert!(matches!(
         result,
-        Err(fjall::Error::JournalRecovery(
-            JournalRecoveryError::ChecksumMismatch
-        )),
-    );
+        Err(fjall::Error::InvalidVersion(Some(FormatVersion::V2)))
+    ));
 
     Ok(())
 }

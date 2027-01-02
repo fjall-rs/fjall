@@ -2,31 +2,29 @@
 // This source code is licensed under both the Apache 2.0 and MIT License
 // (found in the LICENSE-* files in the repository)
 
-use crate::{
-    journal::error::RecoveryError as JournalRecoveryError, version::FormatVersion, CompressionType,
-};
+use crate::{legacy::v3::journal::JournalRecoveryError, version::FormatVersion, CompressionType};
 
 /// Errors that may occur in the storage engine
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
+    /// Write-ahead log errors
+    Log(hwal::Error),
+
     /// Error inside LSM-tree
     Storage(lsm_tree::Error),
 
     /// I/O error
     Io(std::io::Error),
 
-    /// Error during journal recovery
-    JournalRecovery(JournalRecoveryError),
+    /// Error during V3 journal recovery
+    LegacyJournalRecovery(JournalRecoveryError),
 
     /// Invalid or unparsable data format version
     InvalidVersion(Option<FormatVersion>),
 
     /// Decompression failed
     Decompress(CompressionType),
-
-    /// Invalid journal trailer detected
-    InvalidTrailer,
 
     /// Invalid tag detected during decoding
     InvalidTag((&'static str, u8)),
@@ -48,6 +46,12 @@ pub enum Error {
 
     /// Database is unrecoverable, see logs for details
     Unrecoverable,
+}
+
+impl From<hwal::Error> for Error {
+    fn from(value: hwal::Error) -> Self {
+        Self::Log(value)
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -73,7 +77,7 @@ impl std::error::Error for Error {
         match self {
             Self::Storage(inner) => Some(inner),
             Self::Io(inner) => Some(inner),
-            Self::JournalRecovery(inner) => Some(inner),
+            Self::LegacyJournalRecovery(inner) => Some(inner),
             _ => None,
         }
     }

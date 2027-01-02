@@ -1,4 +1,5 @@
-use fjall::{Guard, OptimisticTxDatabase, PersistMode, Readable};
+use fjall::{DurabilityLevel, Guard, OptimisticTxDatabase, Readable};
+use fjall::DurabilityLevel::Buffer;
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicUsize, Ordering::Relaxed},
@@ -32,7 +33,11 @@ fn main() -> fjall::Result<()> {
                 for _ in 0..PRODUCING_COUNT {
                     let task_id = scru128::new_string();
 
-                    tasks.insert(&task_id, &task_id)?;
+                    {
+                        let mut tx = db.write_tx()?;
+                        tx.insert(&tasks, &task_id, &task_id);
+                        tx.commit(Buffer)?.expect("blind write should not conflict");
+                    }
 
                     println!("producer {idx} created task {task_id}");
 
@@ -72,7 +77,7 @@ fn main() -> fjall::Result<()> {
 
                         tx.remove_weak(&tasks, key);
 
-                        if tx.commit()?.is_ok() {
+                        if tx.commit(Buffer)?.is_ok() {
                             counter.fetch_add(1, Relaxed);
                         }
 

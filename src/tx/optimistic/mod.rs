@@ -2,19 +2,31 @@
 // This source code is licensed under both the Apache 2.0 and MIT License
 // (found in the LICENSE-* files in the repository)
 
+#[doc(hidden)]
 mod conflict_manager;
+
 mod keyspace;
+
+#[doc(hidden)]
 mod oracle;
+
 mod write_tx;
 
 use crate::{
-    builder::Openable, keyspace::KeyspaceKey, tx::optimistic::oracle::Oracle, Config, Database,
-    KeyspaceCreateOptions, PersistMode, Snapshot,
+    builder::Openable, keyspace::KeyspaceKey, Config, Database, DurabilityLevel,
+    KeyspaceCreateOptions, Snapshot,
 };
 use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
+
+pub use conflict_manager::ConflictManager;
+pub use oracle::Oracle;
+
+#[cfg(feature = "__internal_bench")]
+#[doc(hidden)]
+pub use oracle::CommittedTxnTracker;
 
 pub use keyspace::OptimisticTxKeyspace;
 pub use write_tx::{Conflict, WriteTransaction};
@@ -35,15 +47,13 @@ impl Openable for OptimisticTxDatabase {
         Self: Sized,
     {
         let inner = Database::create_or_recover(config)?;
-        // inner.start_background_threads()?;
 
-        Ok(Self {
-            oracle: Arc::new(Oracle {
-                write_serialize_lock: Mutex::default(),
-                snapshot_tracker: inner.supervisor.snapshot_tracker.clone(),
-            }),
-            inner,
-        })
+        let oracle = Arc::new(Oracle {
+            committed_txns: Mutex::default(),
+            snapshot_tracker: inner.supervisor.snapshot_tracker.clone(),
+        });
+
+        Ok(Self { inner, oracle })
     }
 }
 
@@ -74,39 +84,44 @@ impl OptimisticTxDatabase {
             self.inner.supervisor.snapshot_tracker.open()
         };
 
-        let mut write_tx =
-            WriteTransaction::new(self.inner().clone(), snapshot, self.oracle.clone());
-
-        if !self.inner.config.manual_journal_persist {
-            write_tx = write_tx.durability(Some(PersistMode::Buffer));
-        }
-
-        Ok(write_tx)
+        Ok(WriteTransaction::new(
+            self.inner().clone(),
+            snapshot,
+            self.oracle.clone(),
+        ))
     }
 
-    /// Starts a new read-only transaction (a.k.a. [`Snapshot`]).
+    /// Acquires a snapshot for read isolation, a.k.a. "read transaction".
+    #[must_use]
+    pub fn snapshot(&self) -> Snapshot {
+        self.inner.snapshot()
+    }
+
+    /// Alias for [`OptimisticTxDatabase::snapshot`].
     #[must_use]
     pub fn read_tx(&self) -> Snapshot {
         self.inner.snapshot()
     }
 
-    /// Flushes the active journal. The durability depends on the [`PersistMode`]
-    /// used.
+    /// Flushes the write-ahead log.
+    /// The durability depends on the [`DurabilityLevel`] used.
     ///
-    /// Persisting only affects durability, NOT consistency! Even without flushing
-    /// data is crash-safe.
+    /// Persisting only affects durability, NOT consistency!
+    /// Even without flushing the database is crash-safe.
     ///
     /// # Examples
     ///
     /// ```
-    /// # use fjall::{PersistMode, OptimisticTxDatabase, KeyspaceCreateOptions};
+    /// # use fjall::{DurabilityLevel, OptimisticTxDatabase, KeyspaceCreateOptions};
     /// # let folder = tempfile::tempdir()?;
     /// let db = OptimisticTxDatabase::builder(folder).open()?;
     /// let items = db.keyspace("my_items", KeyspaceCreateOptions::default)?;
     ///
-    /// items.insert("a", "hello")?;
+    /// let mut tx = db.write_tx()?;
+    /// tx.insert(&items, "a", "hello");
+    /// tx.commit(DurabilityLevel::Buffer)?;
     ///
-    /// db.persist(PersistMode::SyncAll)?;
+    /// db.persist(DurabilityLevel::SyncAll)?;
     /// #
     /// # Ok::<_, fjall::Error>(())
     /// ```
@@ -114,8 +129,36 @@ impl OptimisticTxDatabase {
     /// # Errors
     ///
     /// Returns error, if an IO error occurred.
-    pub fn persist(&self, mode: PersistMode) -> crate::Result<()> {
+    pub fn persist(&self, mode: DurabilityLevel) -> crate::Result<()> {
         self.inner.persist(mode)
+    }
+
+    /// Synchronously flushes all keyspaces into LSM-tree tables and starts a new write-ahead log fragment.
+    ///
+    /// See [`Database::flush_all`] for details.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use fjall::{DurabilityLevel, KeyspaceCreateOptions, OptimisticTxDatabase};
+    /// # let folder = tempfile::tempdir()?;
+    /// let db = OptimisticTxDatabase::builder(folder).open()?;
+    /// let items = db.keyspace("my_items", KeyspaceCreateOptions::default)?;
+    ///
+    /// let mut tx = db.write_tx()?;
+    /// tx.insert(&items, "a", "hello");
+    /// tx.commit(DurabilityLevel::Buffer)?;
+    /// db.flush_all()?;
+    /// # assert_eq!(1, items.inner().table_count());
+    /// #
+    /// # Ok::<_, fjall::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if flushing fails.
+    pub fn flush_all(&self) -> crate::Result<()> {
+        self.inner.flush_all()
     }
 
     /// Creates or opens a keyspace.
@@ -139,10 +182,7 @@ impl OptimisticTxDatabase {
     ) -> crate::Result<OptimisticTxKeyspace> {
         let keyspace = self.inner.keyspace(name, create_options)?;
 
-        Ok(OptimisticTxKeyspace {
-            inner: keyspace,
-            db: self.clone(),
-        })
+        Ok(OptimisticTxKeyspace { inner: keyspace })
     }
 
     /// Returns the number of keyspaces.
@@ -163,24 +203,9 @@ impl OptimisticTxDatabase {
         self.inner.keyspace_exists(name)
     }
 
-    /// Returns the current write buffer size (active + sealed memtables).
+    /// Returns runtime statistics and the disk usage of the database.
     #[must_use]
-    pub fn write_buffer_size(&self) -> u64 {
-        self.inner.write_buffer_size()
-    }
-
-    /// Returns the number of journal fragments on disk.
-    #[must_use]
-    pub fn journal_count(&self) -> usize {
-        self.inner.journal_count()
-    }
-
-    /// Returns the disk space usage of the entire database.
-    ///
-    /// # Errors
-    ///
-    /// Returns error, if an IO error occurred.
-    pub fn disk_space(&self) -> crate::Result<u64> {
-        self.inner.disk_space()
+    pub fn stats(&self) -> crate::DatabaseStats<'_> {
+        self.inner.stats()
     }
 }

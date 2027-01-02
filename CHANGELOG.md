@@ -1,3 +1,35 @@
+# 4.0.0
+
+- [feat] Incremental backups
+- [feat] New write-ahead log implementation, see [hadrians_wal](https://github.com/marvin-j97/hadrians_wal)
+- [feat] Keyspace meta information now sits at the database level; removed v3's "meta keyspace"
+- [feat] `drop_range` operation for non-transactional keyspaces
+- [feat] New on-disk format: a single write-ahead log (WAL) and a database manifest that records keyspace and table changes; all keyspaces share the DB-level `tables` & `blobs` folders
+- [feat] v3 databases are migrated to the v4 format automatically when opened
+- [feat] New write pipeline: concurrent writes are grouped and written to the WAL together
+- [feat] WAL fragments are pruned as soon as all their items are flushed
+- [feat] `Database::flush_all` flushes all keyspaces and rotates the WAL, so reopening does not need to replay writes before it
+- [feat] `Database::stats()`, including statistics of the WAL recovery (`stats().wal_recovery`)
+- [feat] `DurabilityLevel::Visible`: writes are visible to readers, but not yet flushed to OS buffers
+- [api] Writes take a durability level per operation, e.g. `insert(key, value, durability)`, `remove(key, durability)`
+- [api] Renamed `PersistMode` to `DurabilityLevel`
+- [api] Renamed journal to write-ahead log: `journal_compression` -> `wal_compression`, `max_journaling_size` -> `max_wal_size`; removed `manual_journal_persist`
+- [api] Moved metrics from `Database` (and the transactional databases) into `stats()`: `write_buffer_size`, `journal_count` (now `wal_count`), `disk_space`
+- [api] Renamed `Database::seqno` to `next_seqno`; added `Database::path`
+- [api] `Keyspace::flush(rotate)` flushes sealed memtables into tables, blocking the caller
+- [api] Removed the deprecated write and read methods of transactional keyspaces (`insert`, `remove`, `take`, `fetch_update`, `get`, ...), use transactions instead
+- [api] Added `snapshot()` to transactional databases (`read_tx` stays as an alias)
+- [api] `SingleWriterTxDatabase::write_tx` returns a `WriteTransaction` without a lifetime, which can be moved to and committed on other threads, closes #318
+- [api] Composable compaction filters: `with_compaction_filter_factories` -> `with_compaction_filters`, which can be called multiple times (e.g. by a library that shares the database); the first match wins
+- [api] `Fifo::new(limit, ttl)` -> `Fifo::new(limit).with_ttl(seconds)`
+- [api] New `Error::Log` variant for write-ahead log errors
+- [fix] Track `size_of` reads in optimistic transactions (#346)
+- [fix] `major_compact` writes tables of the compaction strategy's target size instead of always 64 MiB
+- [perf] Rewritten snapshot tracker
+- [perf] Improved garbage collection of committed optimistic transactions
+- [misc] Values are now soft-limited to 512 MiB; though anything beyond a couple of MBs is a bad idea
+- [msrv] Increased MSRV to 1.98
+
 # 3.1.0
 
 - [feat] Implemented support for compaction filters (custom logic during compactions)

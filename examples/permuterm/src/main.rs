@@ -1,3 +1,4 @@
+use fjall::DurabilityLevel::Buffer;
 use fjall::{Database, Guard, Result};
 
 struct Permutermifier {
@@ -80,7 +81,7 @@ fn main() -> Result<()> {
 
     for word in WORDS {
         for term in permuterm(word) {
-            tree.insert(format!("{term}#{word}"), *word).unwrap();
+            tree.insert(format!("{term}#{word}"), *word, Buffer).unwrap();
         }
     }
 
