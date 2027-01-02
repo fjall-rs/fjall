@@ -115,16 +115,16 @@ impl WritePipeline {
     #[expect(clippy::collapsible_if)]
     fn push_write_record(&self, record: &Arc<WriteRecord>) -> crate::Result<()> {
         for i in 0.. {
-            if self.queue.try_push(record.clone()).is_some() {
-                return Ok(());
-            }
-
             // The poison flag can be enabled at any time,
             // so we need to check it here and there
             if i % 1_000 == 0 {
                 if self.state.poison_flag.is_poisoned() {
                     return Err(crate::Error::Poisoned);
                 }
+            }
+
+            if self.queue.try_push(record.clone()).is_some() {
+                return Ok(());
             }
 
             std::hint::spin_loop();
@@ -147,6 +147,12 @@ impl WritePipeline {
         'start: loop {
             if is_leader {
                 let result = self.act_as_leader(record);
+
+                // Clear out the queue to remove Arcs
+                if self.state.poison_flag.is_poisoned() {
+                    while self.queue.try_pop().is_some() {}
+                }
+
                 self.abdicate();
 
                 return result.and_then(|result| {
@@ -391,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn write_pipeline_poisoned_commits_fill_queue_and_block_later_writers() -> crate::Result<()> {
+    fn write_pipeline_poisoned_commits_do_not_fill_queue() -> crate::Result<()> {
         let dir = tempfile::tempdir()?;
         let db = crate::Database::builder(dir.path()).open()?;
         let keyspace = db.keyspace("items", Default::default)?;
@@ -427,6 +433,74 @@ mod tests {
             write_pipeline.commit(later_record),
             Err(crate::Error::Poisoned),
         ));
+
+        Ok(())
+    }
+
+    /// Queued write records hold keyspace handles, so a record that is never popped
+    /// would keep the database (and its lock file) alive
+    #[test]
+    fn write_pipeline_poisoned_commit_releases_database() -> crate::Result<()> {
+        let dir = tempfile::tempdir()?;
+
+        {
+            let db = crate::Database::builder(dir.path()).open()?;
+            let keyspace = db.keyspace("items", Default::default)?;
+
+            db.is_poisoned.poison();
+
+            assert!(matches!(
+                keyspace.insert("a", "a", crate::DurabilityLevel::Buffer),
+                Err(crate::Error::Poisoned),
+            ));
+            assert!(db.supervisor.write_pipeline.queue.try_pop().is_none());
+        }
+
+        crate::Database::builder(dir.path()).open()?;
+
+        Ok(())
+    }
+
+    /// Like above, but the database is poisoned by a leader, while more records are queued
+    #[test]
+    fn write_pipeline_failed_leader_releases_queued_records() -> crate::Result<()> {
+        let dir = tempfile::tempdir()?;
+
+        {
+            let db = crate::Database::builder(dir.path()).open()?;
+            let keyspace = db.keyspace("items", Default::default)?;
+            let write_pipeline = &db.supervisor.write_pipeline;
+
+            let item = |key: &[u8]| {
+                WriteRecordPayload::Single(crate::batch::item::Item::new(
+                    keyspace.clone(),
+                    key.into(),
+                    b"value".into(),
+                    ValueType::Value,
+                ))
+            };
+
+            let failing_record = Arc::new(WriteRecord::new(item(b"a")).inject_error());
+            let queued_record = Arc::new(WriteRecord::new(item(b"b")));
+
+            write_pipeline.push_write_record(&failing_record)?;
+            write_pipeline.push_write_record(&queued_record)?;
+
+            assert!(matches!(
+                write_pipeline.commit(Arc::new(WriteRecord::new(item(b"c")))),
+                Err(crate::Error::Io(_)),
+            ));
+            assert!(write_pipeline.queue.try_pop().is_none());
+
+            // NOTE: The writer of a released record does not wait forever
+            assert!(queued_record.is_pending());
+            assert!(matches!(
+                write_pipeline.become_follower(&queued_record),
+                Err(crate::Error::Poisoned),
+            ));
+        }
+
+        crate::Database::builder(dir.path()).open()?;
 
         Ok(())
     }
