@@ -325,7 +325,10 @@ fn db_noop_install_takes_no_seqno() -> crate::Result<()> {
 ///
 /// The first attempt already rotated the manifest (flushes rotate it once it is over
 /// the threshold), so it left behind a manifest fragment other than `v0`.
+///
+/// This test uses an LZ4-compressed v3 fixture.
 #[test]
+#[cfg(feature = "lz4_flex_1")]
 fn db_v3_migration_rerun_after_crash_with_rotated_manifest() -> crate::Result<()> {
     let fixture = std::path::Path::new("test_fixture/v3_keyspace");
 
