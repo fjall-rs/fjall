@@ -7,10 +7,7 @@ fn db_load_v1() -> fjall::Result<()> {
 
     let result = Database::builder(folder).open();
 
-    assert!(matches!(
-        result,
-        Err(fjall::Error::InvalidVersion(Some(fjall::FormatVersion::V1)))
-    ));
+    assert!(matches!(result, Err(fjall::Error::InvalidVersion(None))));
 
     Ok(())
 }
@@ -21,10 +18,7 @@ fn db_load_v1_corrupt_journal() -> fjall::Result<()> {
 
     let result = Database::builder(folder).open();
 
-    assert!(matches!(
-        result,
-        Err(fjall::Error::InvalidVersion(Some(fjall::FormatVersion::V1)))
-    ));
+    assert!(matches!(result, Err(fjall::Error::InvalidVersion(None))));
 
     Ok(())
 }
